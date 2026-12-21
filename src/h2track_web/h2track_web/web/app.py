@@ -162,6 +162,10 @@ def create_app(
         heatmap_provider=heatmap_provider,
     )
 
+    # Register live 3D Filament Plume Studio (/plume3d & /ws/plume3d)
+    from ..plume3d_routes import register_plume3d_routes
+    register_plume3d_routes(app)
+
     # Expose heatmap_provider on app.state for external access
     app.state.heatmap_provider = heatmap_provider
 

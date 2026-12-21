@@ -1,0 +1,297 @@
+"""FastAPI routes and WebSocket stream for the live 3D Filament Plume Studio.
+
+Runs the real NumPy FilamentEngine from h2track_gas_sim server-side and streams
+3D filament states, wall-occluded dual-height sensor readings, OU wind vectors,
+and heatmap slices to the Three.js WebGL console at /plume3d.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from .paths import get_workspace_root
+
+logger = logging.getLogger(__name__)
+
+_AVAILABLE_SCENES = ("baseline", "warehouse", "maze", "snake", "office", "benchmark")
+
+
+def _find_scenes_dir() -> Path | None:
+    try:
+        from h2track_utils.paths import get_scenes_dir
+
+        d = get_scenes_dir()
+        if d is not None and d.is_dir():
+            return d
+    except Exception:
+        pass
+    candidate = get_workspace_root() / "src" / "h2track_bringup" / "scenes"
+    return candidate if candidate.is_dir() else None
+
+
+class PlumeStudioSession:
+    """Owns a live FilamentEngine instance for the 3D WebGL Studio."""
+
+    def __init__(self) -> None:
+        from h2track_gas_sim.filament_engine import (
+            FilamentConfig,
+            FilamentEngine,
+            OccupancyGridMap,
+            OUWindConfig,
+            load_scene_map,
+        )
+
+        self._load_scene_map = load_scene_map
+        self._OccupancyGridMap = OccupancyGridMap
+        self._FilamentConfig = FilamentConfig
+        self._FilamentEngine = FilamentEngine
+        self._OUWindConfig = OUWindConfig
+
+        self.scene_name = "baseline"
+        self.gas_type = "H2"
+        self.sensor_profile = "fast_ec"
+        self.wind_mode = "meandering"
+        self.wind_speed = 0.55
+        self.wind_direction_deg = -12.0
+        self.slice_z = 1.20
+        self.paused = False
+
+        self.engine = self._build_engine(self.scene_name)
+        self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
+
+    def _build_engine(self, scene_name: str) -> Any:
+        scenes_dir = _find_scenes_dir()
+        if scenes_dir is not None and (scenes_dir / scene_name).is_dir():
+            gmap, meta = self._load_scene_map(scenes_dir, scene_name)
+        else:
+            gmap, meta = self._OccupancyGridMap.empty_room(10.0, 8.0, name=scene_name), {}
+
+        src = meta.get("gas_source", {}) if isinstance(meta, dict) else {}
+        gf = meta.get("gas_field", {}) if isinstance(meta, dict) else {}
+        sx = float(src.get("x", gmap.x_min + 1.5))
+        sy = float(src.get("y", gmap.y_max - 1.8))
+
+        # Scene-appropriate default source height & wind
+        sz = 0.65 if self.gas_type in ("H2", "CH4", "CO") else 0.35
+        default_dir = self.wind_direction_deg
+        if scene_name == "warehouse":
+            default_dir = -140.0
+        elif gf.get("wind_x") is not None or gf.get("wind_y") is not None:
+            import math
+
+            wx = float(gf.get("wind_x", 0.4))
+            wy = float(gf.get("wind_y", 0.0))
+            if math.hypot(wx, wy) > 1e-4:
+                default_dir = math.degrees(math.atan2(wy, wx))
+        self.wind_direction_deg = round(default_dir, 1)
+
+        engine = self._FilamentEngine(
+            gmap,
+            self._FilamentConfig(
+                source_x=sx,
+                source_y=sy,
+                source_z=sz,
+                gas_type=self.gas_type,
+                sensor_profile=self.sensor_profile,
+                enable_demo_robot=True,
+                seed=42,
+            ),
+            self._OUWindConfig(
+                mean_speed=self.wind_speed,
+                mean_direction_deg=self.wind_direction_deg,
+                mode=self.wind_mode,
+            ),
+        )
+        engine.warmup(duration_sec=11.0, dt=0.1)
+        return engine
+
+    def meta(self) -> dict[str, Any]:
+        from h2track_gas_sim.filament_engine import SENSOR_PROFILES
+        from h2track_gas_sim.gas_types import GAS_PROPERTIES
+
+        scenes_dir = _find_scenes_dir()
+        scenes = []
+        for s in _AVAILABLE_SCENES:
+            if scenes_dir is None or (scenes_dir / s).is_dir():
+                scenes.append(s)
+        gases = [
+            {
+                "key": gt.value,
+                "label": gp.display_name_zh or gp.name,
+                "density_ratio": gp.density_ratio,
+                "buoyancy_velocity": gp.buoyancy_velocity,
+                "color": gp.color_hex,
+                "sensor_height": gp.sensor_height,
+            }
+            for gt, gp in GAS_PROPERTIES.items()
+        ]
+        sensors = [
+            {
+                "key": sp.key,
+                "label": sp.label_zh,
+                "tau_rise": sp.response_tau,
+                "tau_fall": sp.recovery_tau,
+            }
+            for sp in SENSOR_PROFILES.values()
+        ]
+        return {
+            "scenes": scenes,
+            "gases": gases,
+            "sensors": sensors,
+            "wind_modes": [
+                {"key": "steady", "label": "稳态定常风"},
+                {"key": "meandering", "label": "时变 OU 阵风"},
+                {"key": "turbulent", "label": "弱风强乱流"},
+            ],
+            "current": {
+                "scene": self.scene_name,
+                "gas_type": self.gas_type,
+                "sensor_profile": self.sensor_profile,
+                "wind_mode": self.wind_mode,
+                "wind_speed": self.wind_speed,
+                "wind_direction_deg": self.wind_direction_deg,
+                "slice_z": self.slice_z,
+                "paused": self.paused,
+            },
+            "map": self.wall_payload,
+        }
+
+    def apply_command(self, msg: dict[str, Any]) -> bool:
+        """Apply control message; returns True if map walls changed."""
+        cmd = str(msg.get("cmd", "")).strip()
+        map_changed = False
+        if cmd == "set_scene":
+            scene = str(msg.get("scene", self.scene_name)).strip()
+            if scene in _AVAILABLE_SCENES and scene != self.scene_name:
+                self.scene_name = scene
+                self.engine = self._build_engine(scene)
+                self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
+                map_changed = True
+        elif cmd == "set_gas":
+            self.gas_type = str(msg.get("gas_type", self.gas_type))
+            self.engine.set_gas_type(self.gas_type)
+            self.engine.reset_plume()
+            self.engine.warmup(duration_sec=9.0, dt=0.1)
+            self.slice_z = 1.20 if self.engine.gas_props.buoyancy_velocity >= 0 else 0.30
+        elif cmd == "set_sensor":
+            key = str(msg.get("sensor_profile", self.sensor_profile))
+            self.sensor_profile = key
+            self.engine.set_sensor_profile(key)
+        elif cmd == "set_wind":
+            mode = msg.get("mode")
+            speed = msg.get("speed")
+            direction = msg.get("direction_deg")
+            if mode is not None:
+                self.wind_mode = str(mode)
+            if speed is not None:
+                self.wind_speed = float(speed)
+            if direction is not None:
+                self.wind_direction_deg = float(direction)
+            self.engine.wind.set_params(
+                mode=self.wind_mode,
+                mean_speed=self.wind_speed,
+                mean_direction_deg=self.wind_direction_deg,
+            )
+        elif cmd == "set_slice_z":
+            self.slice_z = max(0.08, min(self.engine.map.ceiling_height - 0.1, float(msg.get("z", self.slice_z))))
+        elif cmd == "set_source":
+            x = float(msg.get("x", self.engine.config.source_x))
+            y = float(msg.get("y", self.engine.config.source_y))
+            self.engine.set_source(x, y)
+            self.engine.reset_plume()
+            self.engine.warmup(duration_sec=4.0, dt=0.1)
+        elif cmd == "set_paused":
+            self.paused = bool(msg.get("paused", False))
+        elif cmd == "reset":
+            self.engine.reset_plume()
+            self.engine.warmup(duration_sec=9.0, dt=0.1)
+        return map_changed
+
+    def tick(self, dt: float = 0.08, *, include_slice: bool = True) -> dict[str, Any]:
+        if not self.paused:
+            self.engine.step(dt)
+        return self.engine.snapshot(slice_height=self.slice_z, include_slice=include_slice)
+
+
+def _resolve_static_dir() -> Path | None:
+    web_dir = Path(__file__).resolve().parent
+    pkg_dir = web_dir.parent
+    candidates = [pkg_dir / "static_console", web_dir / "static_console"]
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        candidates.append(Path(get_package_share_directory("h2track_web")) / "static_console")
+    except Exception:
+        pass
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return None
+
+
+def register_plume3d_routes(app: Any) -> None:
+    """Attach /plume3d, /vendor static files, /api/plume3d/meta, and /ws/plume3d."""
+    from fastapi import WebSocket, WebSocketDisconnect
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+    from fastapi.staticfiles import StaticFiles
+
+    static_dir = _resolve_static_dir()
+    if static_dir is not None and (static_dir / "vendor").is_dir():
+        app.mount("/vendor", StaticFiles(directory=str(static_dir / "vendor")), name="vendor")
+
+    session_holder: dict[str, PlumeStudioSession] = {}
+
+    def _get_session() -> PlumeStudioSession:
+        if "s" not in session_holder:
+            session_holder["s"] = PlumeStudioSession()
+        return session_holder["s"]
+
+    @app.get("/plume3d", response_class=HTMLResponse)
+    def plume3d_page() -> Any:
+        if static_dir is not None:
+            p = static_dir / "plume3d.html"
+            if p.is_file():
+                return FileResponse(str(p), media_type="text/html")
+        return HTMLResponse("<h1>plume3d.html not found</h1>", status_code=404)
+
+    @app.get("/api/plume3d/meta")
+    def plume3d_meta() -> Any:
+        try:
+            return JSONResponse(_get_session().meta())
+        except Exception as exc:
+            logger.exception("plume3d_meta failed")
+            return JSONResponse({"error": str(exc)}, status_code=500)
+
+    @app.websocket("/ws/plume3d")
+    async def ws_plume3d(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            session = _get_session()
+            await websocket.send_text(json.dumps({"type": "init", "meta": session.meta()}))
+            frame = 0
+            while True:
+                # Drain any pending client commands without blocking the render stream
+                try:
+                    raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.065)
+                    msg = json.loads(raw)
+                    changed = session.apply_command(msg)
+                    if changed:
+                        await websocket.send_text(json.dumps({"type": "init", "meta": session.meta()}))
+                except asyncio.TimeoutError:
+                    pass
+                except ValueError:
+                    pass
+
+                include_slice = (frame % 2 == 0)
+                snap = session.tick(0.08, include_slice=include_slice)
+                await websocket.send_text(json.dumps({"type": "state", "data": snap}))
+                frame += 1
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            logger.debug("ws_plume3d closed", exc_info=True)
+            return

@@ -15,13 +15,15 @@ mission_manager:
     yaw: 3.14159
   patrol_points:
   - - 2.0
-    - 2.0
+    - 3.8
   - - 0.0
-    - 2.0
-  - - -2.0
-    - 2.0
+    - 3.8
+  - - -2.5
+    - 3.8
   - - -4.0
-    - 2.0
+    - 3.2
+  - - -4.0
+    - 1.95
   enter_threshold: 3.0
   exit_threshold: 1.5
   source_threshold: 8.0

@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>H2Track 3D Plume Studio · 氢气泄漏扩散仿真</title>
+<style>
+  :root {
+    --bg: #050a14;
+    --panel: rgba(9, 17, 32, 0.78);
+    --border: rgba(56, 189, 248, 0.22);
+    --text: #e2e8f0;
+    --muted: #8fa3bf;
+    --accent: #38bdf8;
+    --accent2: #a78bfa;
+    --danger: #fb7185;
+    --ok: #34d399;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif; }
+  #canvas-wrap { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  .hud { position: fixed; z-index: 10; pointer-events: none; }
+  .card {
+    pointer-events: auto;
+    background: var(--panel);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255,255,255,0.06);
+  }
+
+  /* Top bar */
+  #topbar { top: 14px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 14px var(--accent); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.65; } }
+  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.4px; }
+  .brand span { font-size: 11px; color: var(--muted); display: block; }
+
+  .kpi-strip { display: flex; gap: 8px; flex-wrap: wrap; }
+  .kpi { padding: 8px 13px; min-width: 96px; text-align: left; }
+  .kpi .k-lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+  .kpi .k-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .mode-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .mode-PATROL { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+  .mode-SEEK_CONFIRM { background: rgba(251,191,36,0.2); color: #fde68a; }
+  .mode-SEEK_TRACK { background: rgba(251,113,133,0.22); color: #fda4af; }
+  .mode-SOURCE_FOUND { background: rgba(52,211,153,0.22); color: #6ee7b7; }
+
+  /* Left Control Panel */
+  #controls { top: 82px; left: 16px; width: 274px; max-height: calc(100vh - 104px); overflow-y: auto; padding: 14px; }
+  .sec-title { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 1px;
+    text-transform: uppercase; margin: 12px 0 6px; display: flex; justify-content: space-between; }
+  .sec-title:first-child { margin-top: 0; }
+  select, button {
+    width: 100%; background: rgba(15, 28, 52, 0.85); color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px;
+    padding: 7px 10px; font-size: 12px; outline: none; cursor: pointer; transition: 0.15s;
+  }
+  select:hover, button:hover { border-color: var(--accent); }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .btn-row-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-top: 6px; }
+  .btn-sm { padding: 6px 4px; font-size: 11px; text-align: center; }
+  .btn-primary { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.55); font-weight: 600; }
+  .btn-gas { padding: 6px 8px; font-size: 11px; font-weight: 600; }
+  .btn-gas.active { background: rgba(56, 189, 248, 0.28); border-color: var(--accent); color: #fff; }
+  .btn-gas.active-eth { background: rgba(167, 139, 250, 0.28); border-color: var(--accent2); color: #fff; }
+
+  .slider-row { margin-top: 7px; }
+  .slider-row label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .slider-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .hint { font-size: 10.5px; color: var(--muted); line-height: 1.45; margin-top: 10px;
+    padding: 8px 9px; border-radius: 8px; background: rgba(56, 189, 248, 0.06); border: 1px dashed rgba(56,189,248,0.25); }
+
+  /* Right Telemetry Chart */
+  #telemetry { right: 16px; bottom: 16px; width: 356px; padding: 12px 14px; }
+  .chart-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .chart-hdr h2 { font-size: 12px; font-weight: 600; }
+  .legend { display: flex; gap: 10px; font-size: 10px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  #wave-canvas { width: 100%; height: 118px; display: block; border-radius: 8px; background: rgba(2, 8, 20, 0.6); }
+
+  /* Compact bottom-left link */
+  #cam-bar { bottom: 16px; left: 306px; display: flex; gap: 6px; padding: 6px 8px; }
+  #cam-bar button { width: auto; padding: 5px 10px; font-size: 11px; white-space: nowrap; }
+  .gust-badge { color: var(--warn); font-weight: 700; margin-left: 4px; }
+
+  #conn-badge { position: fixed; top: 82px; right: 16px; padding: 5px 10px; font-size: 11px; border-radius: 999px; }
+  #conn-badge.ok { color: var(--ok); }
+  #conn-badge.err { color: var(--danger); }
+
+  /* Colorbar */
+  .cbar { margin-top: 8px; }
+  .cbar-grad { height: 7px; border-radius: 4px;
+    background: linear-gradient(90deg, rgba(14,165,233,0.1), #06b6d4, #38bdf8, #fbbf24, #fb7185); }
+  .cbar-lbls { display: flex; justify-content: space-between; font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<!-- Top Bar -->
+<div id="topbar" class="hud">
+  <div class="card brand">
+    <div class="brand-dot" id="status-dot"></div>
+    <div>
+      <h1>H2Track 3D Plume Studio</h1>
+      <span>障碍物感知 · 3D 阵发气丝 · 时变 OU 风场 · 双高度传感</span>
+    </div>
+  </div>
+  <div class="kpi-strip">
+    <div class="card kpi"><div class="k-lbl">任务状态</div><div class="k-val"><span id="k-mode" class="mode-pill mode-PATROL">PATROL</span></div></div>
+    <div class="card kpi"><div class="k-lbl">气团均值高度</div><div class="k-val" id="k-z">-- m</div></div>
+    <div class="card kpi"><div class="k-lbl">高层 1.2m</div><div class="k-val" id="k-high" style="color:#38bdf8">-- ppm</div></div>
+    <div class="card kpi"><div class="k-lbl">低层 0.3m</div><div class="k-val" id="k-low" style="color:#a78bfa">-- ppm</div></div>
+    <div class="card kpi"><div class="k-lbl">垂直差 ΔC</div><div class="k-val" id="k-delta">--</div></div>
+    <div class="card kpi"><div class="k-lbl">实时风速/风向</div><div class="k-val" id="k-wind">--</div></div>
+  </div>
+</div>
+
+<!-- Connection badge -->
+<div id="conn-badge" class="hud card ok">● 连接实时物理引擎...</div>
+
+<!-- Left Control Panel -->
+<div id="controls" class="hud card">
+  <div class="sec-title"><span>工厂/实验室场景</span></div>
+  <select id="sel-scene"></select>
+
+  <div class="sec-title"><span>气体介质（对比浮力行为）</span></div>
+  <div class="btn-row">
+    <button id="btn-h2" class="btn-gas active">H₂ 氢气 · 上升贴顶</button>
+    <button id="btn-eth" class="btn-gas">酒精 · 下沉贴地</button>
+  </div>
+  <select id="sel-gas" style="margin-top:6px"></select>
+
+  <div class="sec-title"><span>传感器动态特性</span></div>
+  <select id="sel-sensor"></select>
+
+  <div class="sec-title"><span>风场控制</span><span id="gust-flag"></span></div>
+  <select id="sel-wind-mode"></select>
+  <div class="slider-row">
+    <label>平均风速 <b id="lbl-ws">0.55 m/s</b></label>
+    <input id="rng-ws" type="range" min="0" max="1.6" step="0.05" value="0.55" />
+  </div>
+  <div class="slider-row">
+    <label>主风向角 <b id="lbl-wd">-12°</b></label>
+    <input id="rng-wd" type="range" min="-180" max="180" step="5" value="-12" />
+  </div>
+
+  <div class="sec-title"><span>2D 浓度切片高度</span></div>
+  <div class="slider-row">
+    <label>切片平面 z <b id="lbl-sz">1.20 m</b></label>
+    <input id="rng-sz" type="range" min="0.15" max="2.50" step="0.05" value="1.20" />
+  </div>
+  <div class="cbar">
+    <div class="cbar-grad" id="cbar-grad"></div>
+    <div class="cbar-lbls"><span>0</span><span>15</span><span>40</span><span>80+ ppm</span></div>
+  </div>
+
+  <div class="btn-row" style="margin-top:10px">
+    <button id="btn-pause" class="btn-primary">⏸ 暂停</button>
+    <button id="btn-reset">↻ 重置烟羽</button>
+  </div>
+  <div class="hint">
+    🖱 <b>拖拽旋转 / 滚轮缩放</b> 3D 车间<br/>
+    📍 <b>按住 Shift + 点击地面</b> 实时移动泄漏源<br/>
+    💡 切换「H₂ / 酒精」感受浮力差异与顶棚聚积
+  </div>
+</div>
+
+<!-- Camera Preset Bar -->
+<div id="cam-bar" class="hud card">
+  <button data-cam="iso">等轴全景</button>
+  <button data-cam="top">俯视热力</button>
+  <button data-cam="ceiling">平视浮升层</button>
+  <button data-cam="source">聚焦漏点</button>
+  <button onclick="location.href='/dashboard'">← 控制台</button>
+</div>
+
+<!-- Bottom-Right Dual-Height Waveform Chart -->
+<div id="telemetry" class="hud card">
+  <div class="chart-hdr">
+    <h2>双高度实时浓度曲线（真实 vs 传感器滞后）</h2>
+    <div class="legend">
+      <span><i style="background:#38bdf8"></i>1.2m</span>
+      <span><i style="background:#a78bfa"></i>0.3m</span>
+      <span><i style="background:#fbbf24"></i>真实值</span>
+    </div>
+  </div>
+  <canvas id="wave-canvas" width="660" height="220"></canvas>
+</div>
+
+<script src="/vendor/three.min.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
+<script>
+(() => {
+  // === 1. Scene & Renderer Setup ===
+  const wrap = document.getElementById("canvas-wrap");
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  wrap.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050a14);
+  scene.fog = new THREE.FogExp2(0x050a14, 0.032);
+
+  // Coordinate mapping: Physics (x, y, z-up) -> Three.js (x, z, -y)
+  const toThree = (x, y, z) => new THREE.Vector3(x, z, -y);
+
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
+  camera.position.set(8.8, 7.6, 9.2);
+
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.target.set(-0.4, 0.9, -0.4);
+  controls.maxPolarAngle = Math.PI * 0.495;
+
+  // Lighting
+  scene.add(new THREE.AmbientLight(0x8bb8e8, 0.55));
+  const key = new THREE.DirectionalLight(0xe0f2fe, 0.95);
+  key.position.set(9, 14, 8);
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0x38bdf8, 0.45);
+  rim.position.set(-10, 6, -9);
+  scene.add(rim);
+
+  // Groups
+  const envGroup = new THREE.Group();
+  scene.add(envGroup);
+
+  // === 2. Soft Radial Sprite Texture for Volumetric Gas Filaments ===
+  function makeGlowTexture() {
+    const c = document.createElement("canvas");
+    c.width = 128; c.height = 128;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0.0, "rgba(255,255,255,0.92)");
+    g.addColorStop(0.28, "rgba(255,255,255,0.52)");
+    g.addColorStop(0.62, "rgba(255,255,255,0.14)");
+    g.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  }
+  const glowTex = makeGlowTexture();
+
+  // Dynamic filament cloud (sprite pool for smooth soft scaling per filament)
+  const MAX_SPRITES = 420;
+  const spriteGroup = new THREE.Group();
+  scene.add(spriteGroup);
+  const sprites = [];
+  for (let i = 0; i < MAX_SPRITES; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: glowTex,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0,
+      color: 0x38bdf8,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    spriteGroup.add(sp);
+    sprites.push(sp);
+  }
+
+  // === 3. 2D Slice Heatmap Plane ===
+  const sliceCanvas = document.createElement("canvas");
+  sliceCanvas.width = 34; sliceCanvas.height = 34;
+  const sliceCtx = sliceCanvas.getContext("2d");
+  const sliceTex = new THREE.CanvasTexture(sliceCanvas);
+  sliceTex.magFilter = THREE.LinearFilter;
+  sliceTex.minFilter = THREE.LinearFilter;
+  const sliceMat = new THREE.MeshBasicMaterial({
+    map: sliceTex,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  let sliceMesh = null;
+
+  // === 4. Leak Source Beacon ===
+  const srcGroup = new THREE.Group();
+  const srcCore = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 18, 18),
+    new THREE.MeshBasicMaterial({ color: 0xfb7185 })
+  );
+  srcGroup.add(srcCore);
+  const srcRingGeo = new THREE.RingGeometry(0.22, 0.30, 32);
+  srcRingGeo.rotateX(-Math.PI / 2);
+  const srcRingMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.8, side: THREE.DoubleSide });
+  const srcRing = new THREE.Mesh(srcRingGeo, srcRingMat);
+  srcGroup.add(srcRing);
+  const srcStem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.025, 1.0, 10),
+    new THREE.MeshStandardMaterial({ color: 0xfb7185, emissive: 0x9f1239, emissiveIntensity: 0.6 })
+  );
+  srcStem.position.y = -0.5;
+  srcGroup.add(srcStem);
+  scene.add(srcGroup);
+
+  // === 5. Animated 3D ROS Robot with Dual-Height Sensor Mast ===
+  const robotGroup = new THREE.Group();
+  // Chassis
+  const chassis = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.14, 0.34),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.35 })
+  );
+  chassis.position.y = 0.11;
+  robotGroup.add(chassis);
+  // Glowing accent strip
+  const strip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.48, 0.025, 0.36),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+  );
+  strip.position.y = 0.15;
+  robotGroup.add(strip);
+  // Wheels
+  const wGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.05, 16);
+  wGeo.rotateX(Math.PI / 2);
+  const wMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
+  [[-0.08, 0.19], [-0.08, -0.19], [0.12, 0.19], [0.12, -0.19]].forEach(([wx, wz]) => {
+    const w = new THREE.Mesh(wGeo, wMat);
+    w.position.set(wx, 0.075, wz);
+    robotGroup.add(w);
+  });
+  // LiDAR turret
+  const lidar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.07, 0.075, 0.07, 20),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.5 })
+  );
+  lidar.position.set(0.11, 0.22, 0);
+  robotGroup.add(lidar);
+  const lidarRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.28, 0.33, 32).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+  );
+  lidarRing.position.y = 0.03;
+  robotGroup.add(lidarRing);
+  // Vertical carbon mast (1.28m)
+  const mast = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.014, 0.018, 1.28, 12),
+    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.3 })
+  );
+  mast.position.set(-0.10, 0.64, 0);
+  robotGroup.add(mast);
+  // Dual-height sensor beads (z_low=0.3m, z_high=1.2m)
+  const beadLowMat = new THREE.MeshBasicMaterial({ color: 0xa78bfa });
+  const beadLow = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), beadLowMat);
+  beadLow.position.set(-0.10, 0.30, 0);
+  robotGroup.add(beadLow);
+  const beadHighMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const beadHigh = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 14), beadHighMat);
+  beadHigh.position.set(-0.10, 1.20, 0);
+  robotGroup.add(beadHigh);
+  // Top ultrasonic anemometer cap
+  const anemo = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.048, 0.048, 0.055, 16),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.6, roughness: 0.35 })
+  );
+  anemo.position.set(-0.10, 1.30, 0);
+  robotGroup.add(anemo);
+  scene.add(robotGroup);
+
+  // Robot trajectory ribbon
+  const trailGeo = new THREE.BufferGeometry();
+  const trailPos = new Float32Array(160 * 3);
+  trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
+  const trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 }));
+  scene.add(trailLine);
+
+  // === 6. Animated Wind Field Streamlines ===
+  const windArrowGroup = new THREE.Group();
+  const windArrows = [];
+  for (let i = 0; i < 18; i++) {
+    const arr = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1.6, 0), 0.7, 0x38bdf8, 0.16, 0.09);
+    arr.line.material.transparent = true;
+    arr.line.material.opacity = 0.28;
+    arr.cone.material.transparent = true;
+    arr.cone.material.opacity = 0.38;
+    windArrowGroup.add(arr);
+    windArrows.push({ helper: arr, phase: Math.random(), row: (i % 6) / 5, col: Math.floor(i / 6) / 2 });
+  }
+  scene.add(windArrowGroup);
+
+  // === 7. Build Real Map Geometry ===
+  let currentMap = null;
+  let floorPlane = null;
+  function buildMap(mapData) {
+    currentMap = mapData;
+    while (envGroup.children.length) {
+      envGroup.remove(envGroup.children[0]);
+    }
+    const w = mapData.x_max - mapData.x_min;
+    const h = mapData.y_max - mapData.y_min;
+    const cx = 0.5 * (mapData.x_min + mapData.x_max);
+    const cy = 0.5 * (mapData.y_min + mapData.y_max);
+    const wh = mapData.wall_height || 2.6;
+    const ch = mapData.ceiling_height || 2.8;
+
+    // Dark brushed concrete floor
+    const fGeo = new THREE.PlaneGeometry(w + 1.0, h + 1.0);
+    fGeo.rotateX(-Math.PI / 2);
+    const fMat = new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.9, metalness: 0.1 });
+    floorPlane = new THREE.Mesh(fGeo, fMat);
+    floorPlane.position.set(cx, 0, -cy);
+    envGroup.add(floorPlane);
+
+    // Architectural grid
+    const grid = new THREE.GridHelper(Math.max(w, h) + 0.5, 20, 0x1e3a5f, 0x112038);
+    grid.position.set(cx, 0.008, -cy);
+    envGroup.add(grid);
+
+    // Extruded walls from real ROS occupancy map
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2d44,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.55,
+      metalness: 0.25,
+    });
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.24 });
+    for (const [bx, by, bw, bd] of mapData.boxes) {
+      const geo = new THREE.BoxGeometry(bw, wh, bd);
+      const mesh = new THREE.Mesh(geo, wallMat);
+      mesh.position.set(bx, wh * 0.5, -by);
+      envGroup.add(mesh);
+      if (bw > 0.25 || bd > 0.25) {
+        const edges = new THREE.EdgesGeometry(geo);
+        const line = new THREE.LineSegments(edges, edgeMat);
+        line.position.copy(mesh.position);
+        envGroup.add(line);
+      }
+    }
+
+    // Translucent overhead ceiling boundary frame (highlights H2 ceiling pooling zone!)
+    const ceilGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, 0.02, h));
+    const ceilFrame = new THREE.LineSegments(
+      ceilGeo,
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28 })
+    );
+    ceilFrame.position.set(cx, ch, -cy);
+    envGroup.add(ceilFrame);
+
+    // Rebuild slice plane
+    if (sliceMesh) envGroup.remove(sliceMesh);
+    const sGeo = new THREE.PlaneGeometry(w - 0.2, h - 0.2);
+    sGeo.rotateX(-Math.PI / 2);
+    sliceMesh = new THREE.Mesh(sGeo, sliceMat);
+    sliceMesh.position.set(cx, 1.2, -cy);
+    envGroup.add(sliceMesh);
+
+    controls.target.set(cx, 0.85, -cy);
+  }
+
+  // === 8. Heatmap Color Ramp ===
+  function colorRamp(vNorm, isHeavy) {
+    const t = Math.max(0, Math.min(1, vNorm));
+    if (isHeavy) {
+      // Violet -> Magenta -> Amber
+      const r = Math.round(90 + 165 * Math.pow(t, 0.8));
+      const g = Math.round(50 + 150 * Math.pow(Math.max(0, t - 0.45) / 0.55, 1.3));
+      const b = Math.round(230 - 110 * Math.pow(t, 1.4));
+      return [r, g, b];
+    }
+    // Electric Cyan -> Sky -> Amber -> Coral
+    if (t < 0.45) {
+      const k = t / 0.45;
+      return [Math.round(8 + 48 * k), Math.round(130 + 80 * k), Math.round(200 + 48 * k)];
+    } else if (t < 0.78) {
+      const k = (t - 0.45) / 0.33;
+      return [Math.round(56 + 195 * k), Math.round(210 - 19 * k), Math.round(248 - 212 * k)];
+    } else {
+      const k = (t - 0.78) / 0.22;
+      return [251, Math.round(191 - 78 * k), Math.round(36 + 97 * k)];
+    }
+  }
+
+  function updateSliceTexture(slice, isHeavy) {
+    if (!slice || !slice.values || !slice.values.length) return;
+    const res = slice.res;
+    if (sliceCanvas.width !== res) { sliceCanvas.width = res; sliceCanvas.height = res; }
+    const img = sliceCtx.createImageData(res, res);
+    for (let ry = 0; ry < res; ry++) {
+      // Flip Y so canvas top maps to y_max
+      const srcRow = res - 1 - ry;
+      for (let cx = 0; cx < res; cx++) {
+        const val = slice.values[srcRow * res + cx] || 0;
+        const norm = Math.min(1, Math.log1p(val * 0.45) / Math.log1p(35));
+        const [r, g, b] = colorRamp(norm, isHeavy);
+        const idx = (ry * res + cx) * 4;
+        img.data[idx] = r;
+        img.data[idx + 1] = g;
+        img.data[idx + 2] = b;
+        img.data[idx + 3] = Math.round(Math.min(230, norm * 230));
+      }
+    }
+    sliceCtx.putImageData(img, 0, 0);
+    sliceTex.needsUpdate = true;
+    if (sliceMesh) sliceMesh.position.y = Math.max(0.03, slice.z);
+  }
+
+  // === 9. Waveform Chart ===
+  const waveCanvas = document.getElementById("wave-canvas");
+  const wctx = waveCanvas.getContext("2d");
+  function drawWaveforms(hist) {
+    const W = waveCanvas.width, H = waveCanvas.height;
+    wctx.clearRect(0, 0, W, H);
+    if (!hist || !hist.t || hist.t.length < 2) return;
+    const allMax = Math.max(15, ...hist.high, ...hist.low, ...hist.raw_high, ...hist.raw_low);
+    // Grid lines
+    wctx.strokeStyle = "rgba(148,163,184,0.14)";
+    wctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      const y = H - (i / 4) * (H - 18) - 8;
+      wctx.beginPath(); wctx.moveTo(0, y); wctx.lineTo(W, y); wctx.stroke();
+    }
+    const drawSeries = (arr, color, dashed, lw) => {
+      wctx.save();
+      wctx.strokeStyle = color;
+      wctx.lineWidth = lw;
+      if (dashed) wctx.setLineDash([5, 5]);
+      wctx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = (i / Math.max(1, arr.length - 1)) * (W - 6) + 3;
+        const y = H - 8 - (arr[i] / allMax) * (H - 22);
+        if (i === 0) wctx.moveTo(x, y); else wctx.lineTo(x, y);
+      }
+      wctx.stroke();
+      wctx.restore();
+    };
+    drawSeries(hist.raw_high, "rgba(251,191,36,0.55)", true, 1.8);
+    drawSeries(hist.raw_low, "rgba(251,191,36,0.3)", true, 1.3);
+    drawSeries(hist.low, "#a78bfa", false, 2.4);
+    drawSeries(hist.high, "#38bdf8", false, 2.8);
+
+    wctx.fillStyle = "rgba(226,232,240,0.65)";
+    wctx.font = "18px Inter, monospace";
+    wctx.fillText(allMax.toFixed(0) + " ppm", 8, 20);
+  }
+
+  // === 10. UI & WebSocket Sync ===
+  let ws = null;
+  let lastState = null;
+  const selScene = document.getElementById("sel-scene");
+  const selGas = document.getElementById("sel-gas");
+  const selSensor = document.getElementById("sel-sensor");
+  const selWindMode = document.getElementById("sel-wind-mode");
+  const rngWs = document.getElementById("rng-ws");
+  const rngWd = document.getElementById("rng-wd");
+  const rngSz = document.getElementById("rng-sz");
+  const btnPause = document.getElementById("btn-pause");
+  const btnH2 = document.getElementById("btn-h2");
+  const btnEth = document.getElementById("btn-eth");
+  const connBadge = document.getElementById("conn-badge");
+
+  function send(cmd) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(cmd));
+  }
+
+  function populateMeta(meta) {
+    const fill = (sel, items, cur) => {
+      sel.innerHTML = "";
+      items.forEach(it => {
+        const opt = document.createElement("option");
+        opt.value = typeof it === "string" ? it : it.key;
+        opt.textContent = typeof it === "string" ? it : it.label;
+        if (opt.value === cur) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    };
+    fill(selScene, meta.scenes, meta.current.scene);
+    fill(selGas, meta.gases, meta.current.gas_type);
+    fill(selSensor, meta.sensors, meta.current.sensor_profile);
+    fill(selWindMode, meta.wind_modes, meta.current.wind_mode);
+    rngWs.value = meta.current.wind_speed;
+    document.getElementById("lbl-ws").textContent = Number(meta.current.wind_speed).toFixed(2) + " m/s";
+    rngWd.value = meta.current.wind_direction_deg;
+    document.getElementById("lbl-wd").textContent = Math.round(meta.current.wind_direction_deg) + "°";
+    rngSz.value = meta.current.slice_z;
+    document.getElementById("lbl-sz").textContent = Number(meta.current.slice_z).toFixed(2) + " m";
+    btnPause.textContent = meta.current.paused ? "▶ 继续" : "⏸ 暂停";
+    updateGasButtons(meta.current.gas_type);
+    buildMap(meta.map);
+  }
+
+  function updateGasButtons(gt) {
+    btnH2.className = "btn-gas" + (gt === "H2" ? " active" : "");
+    btnEth.className = "btn-gas" + (gt === "ETHANOL" ? " active-eth" : "");
+    const bar = document.getElementById("cbar-grad");
+    bar.style.background = gt === "ETHANOL" || gt === "C3H8"
+      ? "linear-gradient(90deg, rgba(139,92,246,0.12), #7c3aed, #a78bfa, #e879f9, #fbbf24)"
+      : "linear-gradient(90deg, rgba(14,165,233,0.12), #06b6d4, #38bdf8, #fbbf24, #fb7185)";
+  }
+
+  selScene.onchange = () => send({ cmd: "set_scene", scene: selScene.value });
+  selGas.onchange = () => { updateGasButtons(selGas.value); send({ cmd: "set_gas", gas_type: selGas.value }); };
+  btnH2.onclick = () => { selGas.value = "H2"; updateGasButtons("H2"); send({ cmd: "set_gas", gas_type: "H2" }); };
+  btnEth.onclick = () => { selGas.value = "ETHANOL"; updateGasButtons("ETHANOL"); send({ cmd: "set_gas", gas_type: "ETHANOL" }); };
+  selSensor.onchange = () => send({ cmd: "set_sensor", sensor_profile: selSensor.value });
+  selWindMode.onchange = () => send({ cmd: "set_wind", mode: selWindMode.value });
+  rngWs.oninput = () => {
+    document.getElementById("lbl-ws").textContent = Number(rngWs.value).toFixed(2) + " m/s";
+    send({ cmd: "set_wind", speed: Number(rngWs.value) });
+  };
+  rngWd.oninput = () => {
+    document.getElementById("lbl-wd").textContent = rngWd.value + "°";
+    send({ cmd: "set_wind", direction_deg: Number(rngWd.value) });
+  };
+  rngSz.oninput = () => {
+    document.getElementById("lbl-sz").textContent = Number(rngSz.value).toFixed(2) + " m";
+    send({ cmd: "set_slice_z", z: Number(rngSz.value) });
+  };
+  let isPaused = false;
+  btnPause.onclick = () => {
+    isPaused = !isPaused;
+    btnPause.textContent = isPaused ? "▶ 继续" : "⏸ 暂停";
+    send({ cmd: "set_paused", paused: isPaused });
+  };
+  document.getElementById("btn-reset").onclick = () => send({ cmd: "reset" });
+
+  // Shift+Click on floor to relocate leak source live
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  renderer.domElement.addEventListener("pointerdown", (ev) => {
+    if (!ev.shiftKey || !floorPlane) return;
+    pointer.x = (ev.clientX / window.innerWidth) * 2 - 1;
+    pointer.y = -(ev.clientY / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObject(floorPlane);
+    if (hits.length > 0) {
+      const p = hits[0].point;
+      send({ cmd: "set_source", x: p.x, y: -p.z });
+    }
+  });
+
+  // Camera presets
+  document.querySelectorAll("#cam-bar button[data-cam]").forEach(btn => {
+    btn.onclick = () => {
+      if (!currentMap) return;
+      const cx = 0.5 * (currentMap.x_min + currentMap.x_max);
+      const cy = 0.5 * (currentMap.y_min + currentMap.y_max);
+      const mode = btn.dataset.cam;
+      if (mode === "iso") { camera.position.set(cx + 8.8, 7.6, -cy + 9.2); controls.target.set(cx, 0.85, -cy); }
+      if (mode === "top") { camera.position.set(cx, 15.5, -cy + 0.01); controls.target.set(cx, 0.5, -cy); }
+      if (mode === "ceiling") { camera.position.set(cx + 9.5, 2.5, -cy + 4.5); controls.target.set(cx, 1.8, -cy); }
+      if (mode === "source" && lastState) {
+        const [sx, sy, sz] = lastState.source;
+        camera.position.set(sx + 3.2, sz + 2.4, -sy + 3.4);
+        controls.target.set(sx, sz + 0.4, -sy);
+      }
+    };
+  });
+
+  function applyState(s) {
+    lastState = s;
+    const isHeavy = s.gas.density_ratio > 1.2;
+
+    // KPIs
+    const km = document.getElementById("k-mode");
+    km.textContent = s.robot.mode;
+    km.className = "mode-pill mode-" + s.robot.mode;
+    document.getElementById("k-z").textContent = s.stats.mean_z.toFixed(2) + " m";
+    document.getElementById("k-high").textContent = s.robot.reading_high.toFixed(1) + " ppm";
+    document.getElementById("k-low").textContent = s.robot.reading_low.toFixed(1) + " ppm";
+    document.getElementById("k-delta").textContent = (s.robot.delta_z >= 0 ? "+" : "") + s.robot.delta_z.toFixed(1);
+    document.getElementById("k-wind").textContent = `${s.wind.speed.toFixed(2)}m/s · ${Math.round(s.wind.dir_deg)}°`;
+    document.getElementById("gust-flag").innerHTML = s.wind.gusting ? '<span class="gust-badge">⚡ 阵风</span>' : "";
+    document.getElementById("status-dot").style.background = s.gas.color;
+
+    // Leak source beacon
+    const [sx, sy, sz] = s.source;
+    srcGroup.position.set(sx, sz, -sy);
+    srcStem.scale.y = Math.max(0.1, sz);
+    srcStem.position.y = -sz * 0.5;
+
+    // Filaments (volumetric additive sprites)
+    const fils = s.filaments;
+    for (let i = 0; i < MAX_SPRITES; i++) {
+      const sp = sprites[i];
+      if (i < fils.length) {
+        const [fx, fy, fz, sig, alpha] = fils[i];
+        sp.visible = true;
+        sp.position.set(fx, fz, -fy);
+        const sc = Math.max(0.28, sig * 2.9);
+        sp.scale.set(sc, sc, 1);
+        const [r, g, b] = colorRamp(Math.min(1, alpha * 0.9 + (isHeavy ? 0.1 : fz / 3.0 * 0.4)), isHeavy);
+        sp.material.color.setRGB(r / 255, g / 255, b / 255);
+        sp.material.opacity = Math.max(0.05, alpha * 0.34);
+      } else {
+        sp.visible = false;
+      }
+    }
+
+    // Slice heatmap
+    if (s.slice && s.slice.values && s.slice.values.length) {
+      updateSliceTexture(s.slice, isHeavy);
+    }
+
+    // Robot pose & sensor glow beads
+    robotGroup.position.set(s.robot.x, 0, -s.robot.y);
+    robotGroup.rotation.y = s.robot.yaw;
+    const hGlow = Math.min(1, s.robot.reading_high / 20);
+    const lGlow = Math.min(1, s.robot.reading_low / 20);
+    beadHighMat.color.setRGB(0.22 + 0.78 * hGlow, 0.74 - 0.3 * hGlow, 0.97 - 0.5 * hGlow);
+    beadLowMat.color.setRGB(0.65 + 0.35 * lGlow, 0.55 - 0.2 * lGlow, 0.98 - 0.4 * lGlow);
+
+    // Trajectory ribbon
+    const tr = s.robot.trail;
+    for (let i = 0; i < tr.length && i < 160; i++) {
+      trailPos[i * 3] = tr[i][0];
+      trailPos[i * 3 + 1] = 0.04;
+      trailPos[i * 3 + 2] = -tr[i][1];
+    }
+    trailGeo.setDrawRange(0, tr.length);
+    trailGeo.attributes.position.needsUpdate = true;
+
+    // Wind arrows
+    if (currentMap) {
+      const wn = Math.hypot(s.wind.vx, s.wind.vy);
+      const dir = wn > 0.01 ? new THREE.Vector3(s.wind.vx / wn, 0, -s.wind.vy / wn) : new THREE.Vector3(1, 0, 0);
+      const len = Math.max(0.35, Math.min(1.25, s.wind.speed * 1.1));
+      const w = currentMap.x_max - currentMap.x_min;
+      const h = currentMap.y_max - currentMap.y_min;
+      windArrows.forEach(a => {
+        a.phase = (a.phase + 0.008 + s.wind.speed * 0.012) % 1;
+        const ax = currentMap.x_min + 0.8 + a.row * (w - 1.6);
+        const ay = currentMap.y_min + 0.8 + a.col * (h - 1.6);
+        a.helper.position.set(ax, isHeavy ? 0.55 : 2.15, -ay);
+        a.helper.setDirection(dir);
+        a.helper.setLength(len, 0.16, 0.08);
+        a.helper.setColor(s.wind.gusting ? 0xfbbf24 : (isHeavy ? 0xa78bfa : 0x38bdf8));
+      });
+    }
+
+    drawWaveforms(s.history);
+  }
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws/plume3d`);
+    ws.onopen = () => { connBadge.textContent = "● 实时物理引擎已连接"; connBadge.className = "hud card ok"; };
+    ws.onclose = () => {
+      connBadge.textContent = "○ 连接断开，重连中...";
+      connBadge.className = "hud card err";
+      setTimeout(connect, 1500);
+    };
+    ws.onmessage = (ev) => {
+      const pkg = JSON.parse(ev.data);
+      if (pkg.type === "init") populateMeta(pkg.meta);
+      else if (pkg.type === "state") applyState(pkg.data);
+    };
+  }
+  connect();
+
+  // Render loop
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const t = clock.getElapsedTime();
+    const s = 1 + 0.28 * Math.sin(t * 4.2);
+    srcRing.scale.set(s, s, s);
+    srcRingMat.opacity = 0.45 + 0.35 * Math.cos(t * 4.2);
+    lidar.rotation.y = t * 6.0;
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  window.addEventListener("resize", () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+})();
+</script>
+</body>
+</html>

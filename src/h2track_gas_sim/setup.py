@@ -27,6 +27,7 @@ setup(
             "gaden_sensor_gate_node = h2track_gas_sim.gaden_sensor_gate_node:main",
             "anemometer_adapter_node = h2track_gas_sim.anemometer_adapter_node:main",
             "gas_sensor_node = h2track_gas_sim.gas_sensor.gas_sensor_node:main",
+            "filament_gas_node = h2track_gas_sim.filament_gas_node:main",
         ],
     },
 )
