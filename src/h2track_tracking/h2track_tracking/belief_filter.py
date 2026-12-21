@@ -22,8 +22,8 @@ import numpy as np
 @dataclass
 class BeliefConfig:
     n_particles: int = 320
-    hit_threshold: float = 1.6  # ppm threshold for soft plume detection
-    hit_softness: float = 1.2  # logistic temperature (ppm)
+    hit_threshold: float = 10.0  # ppm threshold for plume hit (robust to 0.5–5x unknown leak scale)
+    hit_softness: float = 7.0  # logistic temperature (ppm)
     plume_length_m: float = 5.5  # characteristic downwind reach
     plume_half_width_m: float = 1.4  # lateral spread scale
     detection_floor: float = 0.04  # false-positive hit rate far from source
@@ -150,13 +150,15 @@ class BeliefParticleFilter:
         self._rng = np.random.default_rng(self.cfg.seed)
         self.geo = GeodesicGrid(self.occupied, self.x_min, self.x_max, self.y_min, self.y_max, coarse_size=28)
 
-        # Pre-collect free coordinates for uniform initialization & roughening
         self._free_rc = np.argwhere(~self.geo.blocked)
         if len(self._free_rc) == 0:
             self._free_rc = np.array([[self.geo.ch // 2, self.geo.cw // 2]], dtype=np.int32)
 
         self.particles = np.zeros((self.cfg.n_particles, 2), dtype=np.float32)
         self.weights = np.full(self.cfg.n_particles, 1.0 / self.cfg.n_particles, dtype=np.float64)
+        self.max_obs_ppm = 0.0
+        self.hit_count = 0
+        self._last_update_pose: tuple[float, float] | None = None
         self.reset()
 
     def reset(self) -> None:
@@ -168,6 +170,9 @@ class BeliefParticleFilter:
         ys = self.y_max - (rc[:, 0] + jy) * self.geo.cell_dy
         self.particles = np.stack([xs, ys], axis=1).astype(np.float32)
         self.weights = np.full(self.cfg.n_particles, 1.0 / self.cfg.n_particles, dtype=np.float64)
+        self.max_obs_ppm = 0.0
+        self.hit_count = 0
+        self._last_update_pose = None
 
     def _detection_probability(
         self,
@@ -181,7 +186,6 @@ class BeliefParticleFilter:
         py = self.particles[:, 1]
         geo_d = self.geo.sample_distances(robot_x, robot_y, px, py)
 
-        # Vector from hypothesized source -> robot
         dx = robot_x - px
         dy = robot_y - py
         wn = math.hypot(wind_x, wind_y)
@@ -190,18 +194,17 @@ class BeliefParticleFilter:
             along = dx * ux + dy * uy
             euclid2 = dx * dx + dy * dy
             cross2 = np.maximum(0.0, euclid2 - along * along)
-            # Downwind plume cone; strongly downweight upwind hypotheses far from robot
-            sigma_lat = self.cfg.plume_half_width_m * (0.45 + 0.18 * np.maximum(0.0, along))
+            sigma_lat = self.cfg.plume_half_width_m * (0.40 + 0.16 * np.maximum(0.0, along))
             lat_term = np.exp(-cross2 / (2.0 * sigma_lat * sigma_lat))
-            downwind_mask = np.where(along >= -0.4, 1.0, np.exp(-((along + 0.4) ** 2) / 1.1))
-            reach_term = np.exp(-geo_d / self.cfg.plume_length_m)
-            # Penalize paths severely lengthened by walls (geodesic >> euclidean)
+            # Sharp upwind cutoff: source must be upwind of a strong plume hit!
+            downwind_mask = np.where(along >= -0.2, 1.0, np.exp(-((along + 0.2) ** 2) / 0.55))
+            reach_term = np.exp(-geo_d / 3.2)
             euclid = np.sqrt(euclid2) + 1e-4
             detour_ratio = geo_d / euclid
-            occlusion_term = np.where(detour_ratio > 1.38, np.exp(-1.8 * (detour_ratio - 1.38)), 1.0)
+            occlusion_term = np.where(detour_ratio > 1.38, np.exp(-2.0 * (detour_ratio - 1.38)), 1.0)
             p_raw = reach_term * lat_term * downwind_mask * occlusion_term
         else:
-            p_raw = np.exp(-geo_d / (self.cfg.plume_length_m * 0.65))
+            p_raw = np.exp(-geo_d / 2.6)
 
         return np.clip(
             self.cfg.detection_floor + (self.cfg.detection_peak - self.cfg.detection_floor) * p_raw,
@@ -216,18 +219,35 @@ class BeliefParticleFilter:
         observed_ppm: float,
         wind_x: float,
         wind_y: float,
+        *,
+        min_move_m: float = 0.22,
     ) -> None:
-        """Bayesian weight update from a single (unknown-strength) sensor measurement."""
-        # Soft hit probability in [0, 1] handles intermittent filaments smoothly
-        z = (float(observed_ppm) - self.cfg.hit_threshold) / max(0.1, self.cfg.hit_softness)
+        """Bayesian weight update from a spatially independent sensor measurement."""
+        obs = max(0.0, float(observed_ppm))
+        if obs > self.max_obs_ppm:
+            self.max_obs_ppm = obs
+        is_strong_hit = obs >= self.cfg.hit_threshold
+        if is_strong_hit:
+            self.hit_count += 1
+
+        # Mild spatial-decorrelation update: only skip identical stationary miss reads
+        if self._last_update_pose is not None and not is_strong_hit:
+            dx = robot_x - self._last_update_pose[0]
+            dy = robot_y - self._last_update_pose[1]
+            if dx * dx + dy * dy < min_move_m * min_move_m:
+                return
+        self._last_update_pose = (robot_x, robot_y)
+
+        # Soft hit probability in [0, 1] + graded peak boost (higher concentration = closer to source!)
+        z = (obs - self.cfg.hit_threshold) / max(0.1, self.cfg.hit_softness)
         z = float(np.clip(z, -20.0, 20.0))
         hit_prob = 1.0 / (1.0 + math.exp(-z))
 
         p_det = self._detection_probability(robot_x, robot_y, wind_x, wind_y)
-        # Soft blend between hit likelihood p_det and miss likelihood (1 - p_det)
-        lik = hit_prob * p_det + (1.0 - hit_prob) * (1.0 - 0.85 * p_det)
-        # Keep mild learning rate so early stray hits don't collapse belief prematurely
-        lik = np.power(np.clip(lik, 1e-4, 1.0), 0.42 if hit_prob > 0.5 else 0.16)
+        # Near-source intense hits tighten range sharply (unknown-strength robust gradient)
+        lik = hit_prob * p_det + (1.0 - hit_prob) * (1.0 - 0.80 * p_det)
+        power = 0.85 if obs > 45.0 else (0.55 if hit_prob > 0.5 else 0.18)
+        lik = np.power(np.clip(lik, 1e-3, 1.0), power)
 
         self.weights *= lik
         w_sum = float(np.sum(self.weights))
@@ -242,8 +262,9 @@ class BeliefParticleFilter:
 
     def _systematic_resample(self) -> None:
         n = self.cfg.n_particles
-        # Preserve 6% exploration particles to recover if leak source moves dynamically
-        n_keep = int(n * 0.94)
+        # Stronger global exploration fraction when no strong hit has been seen yet
+        n_rand = max(1, int(n * (0.04 if self.hit_count >= 3 else 0.16)))
+        n_keep = n - n_rand
         positions = (np.arange(n_keep) + float(self._rng.random())) / n_keep
         cdf = np.cumsum(self.weights)
         idx = np.clip(np.searchsorted(cdf, positions), 0, n - 1)
@@ -258,7 +279,6 @@ class BeliefParticleFilter:
                 resampled[i] = self.particles[idx[i]]
 
         # Inject small exploratory cloud across free space
-        n_rand = n - n_keep
         r_idx = self._rng.integers(0, len(self._free_rc), size=n_rand)
         rc = self._free_rc[r_idx]
         ex = self.x_min + (rc[:, 1] + self._rng.uniform(0.15, 0.85, size=n_rand)) * self.geo.cell_dx

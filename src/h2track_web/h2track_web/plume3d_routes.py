@@ -1,9 +1,9 @@
-"""FastAPI routes and WebSocket stream for the live 3D Filament Plume Studio.
+"""FastAPI routes and WebSocket stream for the live 3D Digital Twin Studio.
 
-Runs the real NumPy FilamentEngine (h2track_gas_sim) and obstacle-aware
-BeliefParticleFilter (h2track_tracking) server-side with ZERO inverse crime:
-the belief filter only receives robot pose, noisy dual-height sensor readings,
-wind vector, and the occupancy grid map.
+Runs the full M2 closed loop server-side (ZERO inverse crime):
+  FilamentEngine -> SensorLagCompensator -> BeliefParticleFilter
+                 -> SourceSearchPlanner (Entrotaxis / PF-MAP / Surge-Cast)
+                 -> BFS obstacle-aware robot steering.
 """
 
 import asyncio
@@ -40,10 +40,11 @@ def _find_scenes_dir() -> Path | None:
 
 
 class PlumeStudioSession:
-    """Owns a live FilamentEngine + geodesic BeliefParticleFilter session."""
+    """Owns a live FilamentEngine + M2 closed-loop active search session."""
 
     def __init__(self) -> None:
         from h2track_gas_sim.filament_engine import (
+            SENSOR_PROFILES,
             FilamentConfig,
             FilamentEngine,
             OccupancyGridMap,
@@ -51,14 +52,26 @@ class PlumeStudioSession:
             load_scene_map,
         )
         from h2track_tracking.belief_filter import BeliefConfig, BeliefParticleFilter
+        from h2track_tracking.entrotaxis import (
+            PlannerConfig,
+            SourceSearchPlanner,
+            compute_next_waypoint,
+        )
+        from h2track_tracking.lag_compensator import LagCompensatorConfig, SensorLagCompensator
 
         self._load_scene_map = load_scene_map
         self._OccupancyGridMap = OccupancyGridMap
         self._FilamentConfig = FilamentConfig
         self._FilamentEngine = FilamentEngine
         self._OUWindConfig = OUWindConfig
+        self._SENSOR_PROFILES = SENSOR_PROFILES
         self._BeliefConfig = BeliefConfig
         self._BeliefParticleFilter = BeliefParticleFilter
+        self._PlannerConfig = PlannerConfig
+        self._SourceSearchPlanner = SourceSearchPlanner
+        self._compute_next_waypoint = compute_next_waypoint
+        self._LagCompensatorConfig = LagCompensatorConfig
+        self._SensorLagCompensator = SensorLagCompensator
 
         self.scene_name = "baseline"
         self.gas_type = "H2"
@@ -68,14 +81,28 @@ class PlumeStudioSession:
         self.wind_direction_deg = -12.0
         self.slice_z = 1.20
         self.leak_scale = 1.0
+        self.strategy = "entrotaxis"
+        self.use_lag_comp = True
         self.paused = False
         self._tick_count = 0
 
         self.engine = self._build_engine(self.scene_name)
         self.belief = self._build_belief(self.engine.map)
+        self.planner = self._build_planner(self.belief)
+        sp = self._SENSOR_PROFILES[self.sensor_profile]
+        self.lag_low = self._SensorLagCompensator(
+            self._LagCompensatorConfig(tau_rise=sp.response_tau, tau_fall=sp.recovery_tau)
+        )
+        self.lag_high = self._SensorLagCompensator(
+            self._LagCompensatorConfig(tau_rise=sp.response_tau, tau_fall=sp.recovery_tau)
+        )
+        self._last_decision = self.planner.decide(
+            self.engine.robot_x, self.engine.robot_y, *self.engine.wind.vector, 0.0
+        )
         self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
         self._lel_history: list[float] = []
         self._entropy_history: list[float] = []
+        self._comp_history: list[float] = []
 
     def _build_engine(self, scene_name: str) -> Any:
         scenes_dir = _find_scenes_dir()
@@ -108,8 +135,9 @@ class PlumeStudioSession:
                 source_z=sz,
                 gas_type=self.gas_type,
                 sensor_profile=self.sensor_profile,
-                filament_mass=52.0 * self.leak_scale,
-                enable_demo_robot=True,
+                filament_mass=1.6 * self.leak_scale,
+                # M2 planner drives the robot directly using BFS wall-aware steering!
+                enable_demo_robot=False,
                 seed=42,
             ),
             self._OUWindConfig(
@@ -131,30 +159,72 @@ class PlumeStudioSession:
             self._BeliefConfig(n_particles=320, grid_res=24, seed=2026),
         )
 
+    def _build_planner(self, belief: Any) -> Any:
+        return self._SourceSearchPlanner(belief, self._PlannerConfig(strategy=self.strategy))
+
+    def _reset_search_state(self) -> None:
+        self.belief.reset()
+        self.planner.reset()
+        self.lag_low.reset()
+        self.lag_high.reset()
+        self.engine.robot_trail.clear()
+        self._lel_history.clear()
+        self._entropy_history.clear()
+        self._comp_history.clear()
+        self._last_decision = self.planner.decide(
+            self.engine.robot_x, self.engine.robot_y, *self.engine.wind.vector, 0.0
+        )
+
     def _compute_safety(self, reading_ppm: float, lel_ppm: float) -> dict[str, Any]:
-        # Scale demo ppm readings onto intuitive workshop %LEL scale so safety strip
-        # visually reflects NORMAL (<10%) -> WARNING (10–25%) -> CRITICAL (>=25%).
-        # Real sensor ppm is still reported verbatim alongside %LEL.
-        scaled_ppm = reading_ppm * 100.0  # 100 ppm sim ~ 10,000 ppm (25% H2 LEL) workshop alarm demo
+        scaled_ppm = reading_ppm * 120.0  # Calibrated: ~83 ppm -> 25% H2 LEL critical alarm
         lel_pct = max(0.0, min(100.0, (scaled_ppm / max(lel_ppm, 1.0)) * 100.0))
         if lel_pct >= 25.0:
-            level = "CRITICAL"
-            label = "危险告警 · ≥25% LEL"
+            level, label = "CRITICAL", "危险告警 · ≥25% LEL"
         elif lel_pct >= 10.0:
-            level = "WARNING"
-            label = "注意预警 · ≥10% LEL"
+            level, label = "WARNING", "注意预警 · ≥10% LEL"
         else:
-            level = "NORMAL"
-            label = "安全巡检 · NORMAL"
-        return {
-            "lel_pct": round(lel_pct, 1),
-            "level": level,
-            "label": label,
-            "peak_ppm": round(reading_ppm, 2),
-        }
+            level, label = "NORMAL", "安全巡检 · NORMAL"
+        return {"lel_pct": round(lel_pct, 1), "level": level, "label": label, "peak_ppm": round(reading_ppm, 2)}
+
+    def _step_m2_robot(self, dt: float, wx: float, wy: float, obs_ppm: float, lel_pct: float) -> None:
+        if self._tick_count % 6 == 0:
+            self._last_decision = self.planner.decide(
+                self.engine.robot_x, self.engine.robot_y, wx, wy, obs_ppm, lel_pct=lel_pct
+            )
+        dec = self._last_decision
+        self.engine.robot_mode = dec.mode
+        if dec.mode == "SOURCE_FOUND":
+            speed = 0.0
+        else:
+            wx_pt, wy_pt = self._compute_next_waypoint(
+                self.belief, self.engine.robot_x, self.engine.robot_y, dec.target_x, dec.target_y
+            )
+            dx = wx_pt - self.engine.robot_x
+            dy = wy_pt - self.engine.robot_y
+            dist = math.hypot(dx, dy)
+            if dist > 0.05:
+                desired = math.atan2(dy, dx)
+                err = math.atan2(math.sin(desired - self.engine.robot_yaw), math.cos(desired - self.engine.robot_yaw))
+                self.engine.robot_yaw += float(max(-2.6 * dt, min(2.6 * dt, err)))
+                speed = 0.85 if dec.mode != "SAFETY_FLANK" else 0.7
+                nx = self.engine.robot_x + math.cos(self.engine.robot_yaw) * speed * dt
+                ny = self.engine.robot_y + math.sin(self.engine.robot_yaw) * speed * dt
+                if not bool(self.engine.map.is_occupied_world(nx, ny)):
+                    self.engine.robot_x, self.engine.robot_y = nx, ny
+                elif not bool(self.engine.map.is_occupied_world(
+                    self.engine.robot_x + (dx / dist) * speed * dt,
+                    self.engine.robot_y + (dy / dist) * speed * dt,
+                )):
+                    self.engine.robot_x += (dx / dist) * speed * dt
+                    self.engine.robot_y += (dy / dist) * speed * dt
+
+        tr = self.engine.robot_trail
+        if not tr or math.hypot(self.engine.robot_x - tr[-1][0], self.engine.robot_y - tr[-1][1]) > 0.12:
+            tr.append([round(self.engine.robot_x, 3), round(self.engine.robot_y, 3)])
+            if len(tr) > 160:
+                self.engine.robot_trail = tr[-160:]
 
     def meta(self) -> dict[str, Any]:
-        from h2track_gas_sim.filament_engine import SENSOR_PROFILES
         from h2track_gas_sim.gas_types import GAS_PROPERTIES
 
         scenes_dir = _find_scenes_dir()
@@ -171,18 +241,18 @@ class PlumeStudioSession:
             for gt, gp in GAS_PROPERTIES.items()
         ]
         sensors = [
-            {
-                "key": sp.key,
-                "label": sp.label_zh,
-                "tau_rise": sp.response_tau,
-                "tau_fall": sp.recovery_tau,
-            }
-            for sp in SENSOR_PROFILES.values()
+            {"key": sp.key, "label": sp.label_zh, "tau_rise": sp.response_tau, "tau_fall": sp.recovery_tau}
+            for sp in self._SENSOR_PROFILES.values()
         ]
         return {
             "scenes": scenes,
             "gases": gases,
             "sensors": sensors,
+            "strategies": [
+                {"key": "entrotaxis", "label": "Entrotaxis · 信息熵主动探索"},
+                {"key": "pf_map", "label": "PF-MAP · 贪心后验追踪"},
+                {"key": "surge_cast", "label": "Surge-Cast · 经典逆风基线"},
+            ],
             "wind_modes": [
                 {"key": "steady", "label": "稳态定常风"},
                 {"key": "meandering", "label": "时变 OU 阵风"},
@@ -192,6 +262,8 @@ class PlumeStudioSession:
                 "scene": self.scene_name,
                 "gas_type": self.gas_type,
                 "sensor_profile": self.sensor_profile,
+                "strategy": self.strategy,
+                "use_lag_comp": self.use_lag_comp,
                 "wind_mode": self.wind_mode,
                 "wind_speed": self.wind_speed,
                 "wind_direction_deg": self.wind_direction_deg,
@@ -211,35 +283,48 @@ class PlumeStudioSession:
                 self.scene_name = scene
                 self.engine = self._build_engine(scene)
                 self.belief = self._build_belief(self.engine.map)
+                self.planner = self._build_planner(self.belief)
                 self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
-                self._lel_history.clear()
-                self._entropy_history.clear()
+                self._reset_search_state()
                 map_changed = True
         elif cmd == "set_gas":
             self.gas_type = str(msg.get("gas_type", self.gas_type))
             self.engine.set_gas_type(self.gas_type)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
-            self.belief.reset()
-            self._entropy_history.clear()
             self.slice_z = 1.20 if self.engine.gas_props.buoyancy_velocity >= 0 else 0.30
+            self._reset_search_state()
+        elif cmd == "set_strategy":
+            st = str(msg.get("strategy", self.strategy))
+            if st in ("entrotaxis", "pf_map", "surge_cast"):
+                self.strategy = st
+                self.planner.set_strategy(st)
+                self.engine.robot_x, self.engine.robot_y = self.engine.map.nearest_free_point(
+                    0.5 * (self.engine.map.x_min + self.engine.map.x_max) + 1.8,
+                    0.5 * (self.engine.map.y_min + self.engine.map.y_max) + 1.0,
+                    min_clearance=0.35,
+                )
+                self._reset_search_state()
+        elif cmd == "set_lag_comp":
+            self.use_lag_comp = bool(msg.get("enabled", True))
         elif cmd == "set_sensor":
             key = str(msg.get("sensor_profile", self.sensor_profile))
-            self.sensor_profile = key
-            self.engine.set_sensor_profile(key)
+            if key in self._SENSOR_PROFILES:
+                self.sensor_profile = key
+                self.engine.set_sensor_profile(key)
+                sp = self._SENSOR_PROFILES[key]
+                self.lag_low.configure(tau_rise=sp.response_tau, tau_fall=sp.recovery_tau)
+                self.lag_high.configure(tau_rise=sp.response_tau, tau_fall=sp.recovery_tau)
         elif cmd == "set_leak_scale":
             self.leak_scale = max(0.3, min(5.0, float(msg.get("scale", self.leak_scale))))
-            self.engine.config.filament_mass = 52.0 * self.leak_scale
+            self.engine.config.filament_mass = 1.6 * self.leak_scale
         elif cmd == "set_wind":
-            mode = msg.get("mode")
-            speed = msg.get("speed")
-            direction = msg.get("direction_deg")
-            if mode is not None:
-                self.wind_mode = str(mode)
-            if speed is not None:
-                self.wind_speed = float(speed)
-            if direction is not None:
-                self.wind_direction_deg = float(direction)
+            if msg.get("mode") is not None:
+                self.wind_mode = str(msg["mode"])
+            if msg.get("speed") is not None:
+                self.wind_speed = float(msg["speed"])
+            if msg.get("direction_deg") is not None:
+                self.wind_direction_deg = float(msg["direction_deg"])
             self.engine.wind.set_params(
                 mode=self.wind_mode,
                 mean_speed=self.wind_speed,
@@ -253,33 +338,50 @@ class PlumeStudioSession:
             self.engine.set_source(x, y)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=4.0, dt=0.1)
-            self.belief.reset()
-            self._entropy_history.clear()
+            self._reset_search_state()
         elif cmd == "set_paused":
             self.paused = bool(msg.get("paused", False))
         elif cmd == "reset":
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
-            self.belief.reset()
-            self._lel_history.clear()
-            self._entropy_history.clear()
+            self.engine.robot_x, self.engine.robot_y = self.engine.map.nearest_free_point(
+                0.5 * (self.engine.map.x_min + self.engine.map.x_max) + 1.8,
+                0.5 * (self.engine.map.y_min + self.engine.map.y_max) + 1.0,
+                min_clearance=0.35,
+            )
+            self._reset_search_state()
         return map_changed
 
     def tick(self, dt: float = 0.08, *, include_slice: bool = True) -> dict[str, Any]:
         if not self.paused:
             self.engine.step(dt)
             self._tick_count += 1
-            # Update Bayesian belief filter at ~3 Hz (matches RK3566 compute budget)
-            if self._tick_count % 3 == 0:
-                wx, wy = self.engine.wind.vector
-                obs = max(self.engine.sensor_low.reading, self.engine.sensor_high.reading)
-                self.belief.update(self.engine.robot_x, self.engine.robot_y, obs, wx, wy)
+            comp_low = self.lag_low.update(self.engine.sensor_low.reading, dt)
+            comp_high = self.lag_high.update(self.engine.sensor_high.reading, dt)
+            obs_low = comp_low if self.use_lag_comp else self.engine.sensor_low.reading
+            obs_high = comp_high if self.use_lag_comp else self.engine.sensor_high.reading
+            obs_peak = max(obs_low, obs_high)
+            wx, wy = self.engine.wind.vector
+
+            if self._tick_count % 2 == 0:
+                self.belief.update(self.engine.robot_x, self.engine.robot_y, obs_peak, wx, wy)
+
+            safety = self._compute_safety(
+                max(self.engine.sensor_low.reading, self.engine.sensor_high.reading),
+                self.engine.gas_props.lel_ppm,
+            )
+            self._step_m2_robot(dt, wx, wy, obs_peak, safety["lel_pct"])
+            self._comp_history.append(round(obs_high, 2))
+            if len(self._comp_history) > 120:
+                self._comp_history = self._comp_history[-120:]
+        else:
+            safety = self._compute_safety(
+                max(self.engine.sensor_low.reading, self.engine.sensor_high.reading),
+                self.engine.gas_props.lel_ppm,
+            )
 
         snap = self.engine.snapshot(slice_height=self.slice_z, include_slice=include_slice)
-        peak_ppm = max(self.engine.sensor_low.reading, self.engine.sensor_high.reading)
-        safety = self._compute_safety(peak_ppm, self.engine.gas_props.lel_ppm)
         belief_snap = self.belief.snapshot(true_source=(self.engine.config.source_x, self.engine.config.source_y))
-
         if not self.paused:
             self._entropy_history.append(belief_snap["entropy_bits"])
             self._lel_history.append(safety["lel_pct"])
@@ -289,8 +391,11 @@ class PlumeStudioSession:
 
         snap["safety"] = safety
         snap["belief"] = belief_snap
+        snap["planner"] = self.planner.to_payload(self._last_decision)
+        snap["use_lag_comp"] = self.use_lag_comp
         snap["history"]["entropy"] = self._entropy_history
         snap["history"]["lel"] = self._lel_history
+        snap["history"]["comp_high"] = self._comp_history
         snap["leak_scale"] = round(self.leak_scale, 2)
         return snap
 

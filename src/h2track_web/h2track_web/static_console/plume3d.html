@@ -62,9 +62,11 @@
   .kpi .k-val { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
   .mode-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
   .mode-PATROL { background: rgba(56,189,248,0.18); color: #7dd3fc; }
+  .mode-ACTIVE_SEARCH { background: rgba(52,211,153,0.22); color: #6ee7b7; }
   .mode-SEEK_CONFIRM { background: rgba(251,191,36,0.2); color: #fde68a; }
   .mode-SEEK_TRACK { background: rgba(251,113,133,0.22); color: #fda4af; }
-  .mode-SOURCE_FOUND { background: rgba(52,211,153,0.22); color: #6ee7b7; }
+  .mode-SAFETY_FLANK { background: rgba(249,115,22,0.24); color: #fdba74; }
+  .mode-SOURCE_FOUND { background: rgba(52,211,153,0.32); color: #a7f3d0; }
 
   /* %LEL Safety Banner Gauge */
   #safety-bar { top: 74px; right: 14px; width: 344px; padding: 9px 13px; }
@@ -189,11 +191,22 @@
     <button class="btn-pill" data-ov="both">双层叠加</button>
   </div>
 
+  <div class="sec-title"><span>主动搜索算法 (M2 实时对比)</span></div>
+  <div class="btn-row-3">
+    <button class="btn-pill active" data-strat="entrotaxis">Entrotaxis</button>
+    <button class="btn-pill" data-strat="pf_map">PF-MAP</button>
+    <button class="btn-pill" data-strat="surge_cast">Surge-Cast</button>
+  </div>
+  <div class="toggle-row" style="margin-top:5px">
+    <label class="chk" style="width:100%"><input type="checkbox" id="chk-lag" checked />启用传感器滞后补偿 (Lag Comp)</label>
+  </div>
+
   <div class="sec-title"><span>3D 可视化图层</span></div>
   <div class="toggle-row">
     <label class="chk"><input type="checkbox" id="chk-pf" checked />粒子云</label>
+    <label class="chk"><input type="checkbox" id="chk-plan" checked />探索候选点</label>
     <label class="chk"><input type="checkbox" id="chk-props" checked />罐/管道/货架</label>
-    <label class="chk"><input type="checkbox" id="chk-fans" checked />顶棚排风扇</label>
+    <label class="chk"><input type="checkbox" id="chk-fans" checked />排风扇</label>
     <label class="chk"><input type="checkbox" id="chk-led" checked />防爆灯带</label>
   </div>
 
@@ -382,6 +395,33 @@
   estHead.position.y = 2.55;
   estGroup.add(estHead);
   scene.add(estGroup);
+
+  // === 3b. M2 Entrotaxis Candidate Probe Dots + Chosen Target Line ===
+  const planGroup = new THREE.Group();
+  const candMeshes = [];
+  for (let i = 0; i < 20; i++) {
+    const m = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 })
+    );
+    m.visible = false;
+    planGroup.add(m);
+    candMeshes.push(m);
+  }
+  const targetRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.16, 0.24, 24).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
+  );
+  planGroup.add(targetRing);
+  const targetLineGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0.18, 0), new THREE.Vector3(0, 0.18, 0),
+  ]);
+  const targetLine = new THREE.Line(
+    targetLineGeo,
+    new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.72 })
+  );
+  planGroup.add(targetLine);
+  scene.add(planGroup);
 
   // === 4. Dual Floor Overlays: Concentration Slice & Posterior Heatmap ===
   const sliceCanvas = document.createElement("canvas");
@@ -837,6 +877,9 @@
       const allMax = Math.max(15, ...hist.high, ...hist.low, ...hist.raw_high, ...hist.raw_low);
       drawSeriesOn(wctx, W, H, hist.raw_high, allMax, "rgba(251,191,36,0.52)", true, 1.7);
       drawSeriesOn(wctx, W, H, hist.raw_low, allMax, "rgba(251,191,36,0.28)", true, 1.2);
+      if (hist.comp_high && hist.comp_high.length >= 2) {
+        drawSeriesOn(wctx, W, H, hist.comp_high, allMax, "#34d399", false, 1.8);
+      }
       drawSeriesOn(wctx, W, H, hist.low, allMax, "#a78bfa", false, 2.3);
       drawSeriesOn(wctx, W, H, hist.high, allMax, "#38bdf8", false, 2.7);
       wctx.fillStyle = "rgba(226,232,240,0.68)";
@@ -945,8 +988,20 @@
     };
   });
 
+  // Strategy buttons & lag compensation toggle
+  document.querySelectorAll("button[data-strat]").forEach(btn => {
+    btn.onclick = () => {
+      const st = btn.dataset.strat;
+      document.querySelectorAll("button[data-strat]").forEach(b => b.classList.remove("active", "active-gold"));
+      btn.classList.add(st === "entrotaxis" ? "active" : "active-gold");
+      send({ cmd: "set_strategy", strategy: st });
+    };
+  });
+  document.getElementById("chk-lag").onchange = (e) => send({ cmd: "set_lag_comp", enabled: e.target.checked });
+
   // Layer checkboxes
   document.getElementById("chk-pf").onchange = (e) => { pfCloud.visible = e.target.checked; estGroup.visible = e.target.checked; };
+  document.getElementById("chk-plan").onchange = (e) => { planGroup.visible = e.target.checked; };
   document.getElementById("chk-props").onchange = (e) => { propsGroup.visible = e.target.checked; tankSkid.visible = e.target.checked; };
   document.getElementById("chk-fans").onchange = (e) => { fanGroup.visible = e.target.checked; };
   document.getElementById("chk-led").onchange = (e) => { ledGroup.visible = e.target.checked; };
@@ -1061,6 +1116,32 @@
       const rad = Math.max(0.35, Math.min(4.0, s.belief.estimate.std));
       estRing.scale.set(rad, 1, rad);
       updatePosteriorTexture(s.belief);
+    }
+
+    // M2 Entrotaxis candidate probe dots & chosen target beam
+    if (s.planner) {
+      const cands = s.planner.candidates || [];
+      let maxIg = 1e-4;
+      cands.forEach(c => { if (c.ig > maxIg) maxIg = c.ig; });
+      for (let i = 0; i < candMeshes.length; i++) {
+        const m = candMeshes[i];
+        if (i < cands.length) {
+          const c = cands[i];
+          const k = Math.max(0, Math.min(1, c.ig / maxIg));
+          m.visible = true;
+          m.position.set(c.x, 0.14 + k * 0.22, -c.y);
+          m.scale.setScalar(0.65 + 0.9 * k);
+          m.material.color.setRGB(0.2 + 0.8 * k, 0.78 - 0.1 * k, 0.98 - 0.75 * k);
+        } else m.visible = false;
+      }
+      if (s.planner.target) {
+        const [tx, ty] = s.planner.target;
+        targetRing.position.set(tx, 0.055, -ty);
+        const lp = targetLine.geometry.attributes.position;
+        lp.setXYZ(0, s.robot.x, 0.22, -s.robot.y);
+        lp.setXYZ(1, tx, 0.18, -ty);
+        lp.needsUpdate = true;
+      }
     }
 
     if (s.slice && s.slice.values && s.slice.values.length) {

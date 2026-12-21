@@ -456,7 +456,7 @@ class FilamentConfig:
     emission_rate_hz: float = 14.0
     max_filaments: int = 420
     filament_max_age: float = 28.0
-    filament_mass: float = 52.0
+    filament_mass: float = 1.6
     initial_sigma: float = 0.14
     turbulent_diffusivity: float = 0.085
     eddy_velocity_sigma: float = 0.28
