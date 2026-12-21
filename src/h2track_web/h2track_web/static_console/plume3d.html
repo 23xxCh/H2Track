@@ -32,8 +32,8 @@
   #alarm-vignette.warn { box-shadow: inset 0 0 90px rgba(251, 191, 36, 0.26); }
   #alarm-vignette.critical { animation: critPulse 1.0s ease-in-out infinite; }
   @keyframes critPulse {
-    0%, 100% { box-shadow: inset 0 0 130px rgba(244, 63, 94, 0.52); }
-    50% { box-shadow: inset 0 0 70px rgba(244, 63, 94, 0.14); }
+    0%, 100% { box-shadow: inset 0 0 90px rgba(244, 63, 94, 0.34); }
+    50% { box-shadow: inset 0 0 45px rgba(244, 63, 94, 0.08); }
   }
 
   .hud { position: fixed; z-index: 10; pointer-events: none; }
@@ -47,13 +47,14 @@
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255,255,255,0.06);
   }
 
+  /* Brand & top bar — single-line, zero wrap overlap */
   #topbar { top: 12px; left: 14px; right: 14px; display: flex; align-items: stretch; justify-content: space-between; gap: 10px; }
-  .brand { display: flex; align-items: center; gap: 11px; padding: 9px 15px; }
-  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
-    box-shadow: 0 0 14px var(--accent); animation: pulse 2s infinite; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 8px 14px; flex-shrink: 0; }
+  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 12px var(--accent); animation: pulse 2s infinite; flex-shrink: 0; }
   @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.65; } }
-  .brand h1 { font-size: 14.5px; font-weight: 700; letter-spacing: 0.35px; }
-  .brand span { font-size: 10.5px; color: var(--muted); display: block; margin-top: 1px; }
+  .brand h1 { font-size: 13.5px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; }
+  .brand span { font-size: 10px; color: var(--muted); display: block; margin-top: 1px; white-space: nowrap; }
 
   .kpi-strip { display: flex; gap: 7px; flex-wrap: nowrap; }
   .kpi { padding: 7px 11px; min-width: 84px; }
@@ -66,7 +67,7 @@
   .mode-SOURCE_FOUND { background: rgba(52,211,153,0.22); color: #6ee7b7; }
 
   /* %LEL Safety Banner Gauge */
-  #safety-bar { top: 72px; right: 14px; width: 356px; padding: 9px 13px; }
+  #safety-bar { top: 74px; right: 14px; width: 344px; padding: 9px 13px; }
   .safe-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 5px; }
   .safe-badge { font-weight: 700; letter-spacing: 0.4px; }
   .safe-NORMAL { color: var(--ok); }
@@ -77,8 +78,13 @@
     background: linear-gradient(90deg, #10b981, #34d399); }
   .lel-marks { display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); margin-top: 3px; }
 
-  /* Left Control Panel */
-  #controls { top: 72px; left: 14px; width: 272px; max-height: calc(100vh - 88px); overflow-y: auto; padding: 13px; }
+  /* Left Control Panel + sleek dark scrollbar */
+  #controls { top: 74px; left: 14px; width: 266px; max-height: calc(100vh - 88px); overflow-y: auto; padding: 12px;
+    scrollbar-width: thin; scrollbar-color: rgba(56,189,248,0.35) transparent; }
+  #controls::-webkit-scrollbar { width: 5px; }
+  #controls::-webkit-scrollbar-track { background: transparent; }
+  #controls::-webkit-scrollbar-thumb { background: rgba(56,189,248,0.32); border-radius: 999px; }
+  #controls::-webkit-scrollbar-thumb:hover { background: rgba(56,189,248,0.55); }
   .sec-title { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 0.8px;
     text-transform: uppercase; margin: 11px 0 5px; display: flex; justify-content: space-between; align-items: center; }
   .sec-title:first-child { margin-top: 0; }
@@ -109,7 +115,7 @@
     padding: 7px 8px; border-radius: 8px; background: rgba(56, 189, 248, 0.06); border: 1px dashed rgba(56,189,248,0.24); }
 
   /* Right Telemetry Charts */
-  #telemetry { right: 14px; bottom: 14px; width: 356px; padding: 11px 13px; }
+  #telemetry { right: 14px; bottom: 14px; width: 344px; padding: 11px 13px; }
   .chart-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
   .chart-hdr h2 { font-size: 11px; font-weight: 600; }
   .legend { display: flex; gap: 8px; font-size: 9.5px; color: var(--muted); }
@@ -117,9 +123,9 @@
   #wave-canvas { width: 100%; height: 96px; display: block; border-radius: 7px; background: rgba(2, 8, 20, 0.6); }
   #ent-canvas { width: 100%; height: 60px; display: block; border-radius: 7px; background: rgba(2, 8, 20, 0.6); margin-top: 6px; }
 
-  /* Bottom Camera Bar */
-  #cam-bar { bottom: 14px; left: 300px; display: flex; gap: 5px; padding: 6px 7px; }
-  #cam-bar button { width: auto; padding: 5px 9px; font-size: 10.5px; white-space: nowrap; }
+  /* Bottom Camera Bar — compact so it never collides with #telemetry */
+  #cam-bar { bottom: 14px; left: 292px; display: flex; gap: 4px; padding: 5px 6px; flex-wrap: nowrap; }
+  #cam-bar button { width: auto; padding: 5px 8px; font-size: 10px; white-space: nowrap; }
   .gust-badge { color: var(--warn); font-weight: 700; }
   #conn-pill { font-size: 10px; color: var(--ok); font-weight: 600; }
   #conn-pill.err { color: var(--danger); }
@@ -268,7 +274,8 @@
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  // Reset ACES exposure slightly for crisp dark-studio contrast
+  renderer.toneMappingExposure = 0.98;
   wrap.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -282,15 +289,15 @@
   controls.dampingFactor = 0.06;
   controls.maxPolarAngle = Math.PI * 0.495;
 
-  // Industrial studio lighting
-  scene.add(new THREE.AmbientLight(0x8bb8e8, 0.58));
-  const key = new THREE.DirectionalLight(0xf0f9ff, 1.05);
+  // Industrial studio lighting (balanced, no ceiling washout)
+  scene.add(new THREE.AmbientLight(0x8bb8e8, 0.48));
+  const key = new THREE.DirectionalLight(0xe0f2fe, 0.82);
   key.position.set(10, 15, 9);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x38bdf8, 0.55);
+  const rim = new THREE.DirectionalLight(0x38bdf8, 0.42);
   rim.position.set(-10, 7, -10);
   scene.add(rim);
-  const alarmLight = new THREE.PointLight(0x10b981, 0.85, 22);
+  const alarmLight = new THREE.PointLight(0x10b981, 0.35, 18);
   alarmLight.position.set(0, 2.5, 0);
   scene.add(alarmLight);
 
@@ -300,21 +307,21 @@
   const ledGroup = new THREE.Group();
   scene.add(envGroup, propsGroup, fanGroup, ledGroup);
 
-  // Soft radial glow sprite texture
+  // Soft radial glow sprite texture (gentle translucent mist, never blows out)
   function makeGlowTexture(sharp = false) {
     const c = document.createElement("canvas");
     c.width = 128; c.height = 128;
     const ctx = c.getContext("2d");
-    const g = ctx.createRadialGradient(64, 64, sharp ? 2 : 4, 64, 64, 62);
+    const g = ctx.createRadialGradient(64, 64, sharp ? 2 : 6, 64, 64, 62);
     if (sharp) {
-      g.addColorStop(0.0, "rgba(255,255,255,1.0)");
-      g.addColorStop(0.25, "rgba(255,255,255,0.85)");
-      g.addColorStop(0.55, "rgba(255,255,255,0.25)");
+      g.addColorStop(0.0, "rgba(255,255,255,0.95)");
+      g.addColorStop(0.3, "rgba(255,255,255,0.65)");
+      g.addColorStop(0.6, "rgba(255,255,255,0.18)");
       g.addColorStop(1.0, "rgba(255,255,255,0.0)");
     } else {
-      g.addColorStop(0.0, "rgba(255,255,255,0.92)");
-      g.addColorStop(0.3, "rgba(255,255,255,0.50)");
-      g.addColorStop(0.65, "rgba(255,255,255,0.13)");
+      g.addColorStop(0.0, "rgba(255,255,255,0.58)");
+      g.addColorStop(0.35, "rgba(255,255,255,0.28)");
+      g.addColorStop(0.7, "rgba(255,255,255,0.08)");
       g.addColorStop(1.0, "rgba(255,255,255,0.0)");
     }
     ctx.fillStyle = g;
@@ -324,7 +331,7 @@
   const glowTex = makeGlowTexture(false);
   const pfTex = makeGlowTexture(true);
 
-  // === 2. Volumetric Gas Filament Pool ===
+  // === 2. Volumetric Gas Filament Pool (NormalBlending prevents white blowout!) ===
   const MAX_SPRITES = 420;
   const spriteGroup = new THREE.Group();
   scene.add(spriteGroup);
@@ -332,7 +339,7 @@
   for (let i = 0; i < MAX_SPRITES; i++) {
     const mat = new THREE.SpriteMaterial({
       map: glowTex, transparent: true, depthWrite: false,
-      blending: THREE.AdditiveBlending, opacity: 0, color: 0x38bdf8,
+      blending: THREE.NormalBlending, opacity: 0, color: 0x0ea5e9,
     });
     const sp = new THREE.Sprite(mat);
     sp.visible = false;
@@ -348,8 +355,8 @@
   pfGeo.setAttribute("position", new THREE.BufferAttribute(pfPos, 3));
   pfGeo.setAttribute("color", new THREE.BufferAttribute(pfCol, 3));
   const pfMat = new THREE.PointsMaterial({
-    size: 0.34, map: pfTex, vertexColors: true, transparent: true,
-    opacity: 0.88, depthWrite: false, blending: THREE.AdditiveBlending,
+    size: 0.24, map: pfTex, vertexColors: true, transparent: true,
+    opacity: 0.90, depthWrite: false, blending: THREE.NormalBlending,
   });
   const pfCloud = new THREE.Points(pfGeo, pfMat);
   scene.add(pfCloud);
@@ -383,8 +390,8 @@
   const sliceTex = new THREE.CanvasTexture(sliceCanvas);
   sliceTex.magFilter = THREE.LinearFilter;
   const sliceMat = new THREE.MeshBasicMaterial({
-    map: sliceTex, transparent: true, opacity: 0.68, depthWrite: false,
-    blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    map: sliceTex, transparent: true, opacity: 0.50, depthWrite: false,
+    blending: THREE.NormalBlending, side: THREE.DoubleSide,
   });
 
   const postCanvas = document.createElement("canvas");
@@ -393,8 +400,8 @@
   const postTex = new THREE.CanvasTexture(postCanvas);
   postTex.magFilter = THREE.LinearFilter;
   const postMat = new THREE.MeshBasicMaterial({
-    map: postTex, transparent: true, opacity: 0.72, depthWrite: false,
-    blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    map: postTex, transparent: true, opacity: 0.56, depthWrite: false,
+    blending: THREE.NormalBlending, side: THREE.DoubleSide,
   });
   let sliceMesh = null, postMesh = null, floorPlane = null;
   let overlayMode = "conc"; // "conc" | "post" | "both"
@@ -747,7 +754,7 @@
         const [r, g, b] = colorRamp(norm, isHeavy);
         const idx = (ry * res + cx) * 4;
         img.data[idx] = r; img.data[idx + 1] = g; img.data[idx + 2] = b;
-        img.data[idx + 3] = Math.round(Math.min(220, norm * 220));
+        img.data[idx + 3] = Math.round(Math.min(165, norm * 165));
       }
     }
     sliceCtx.putImageData(img, 0, 0);
@@ -771,7 +778,7 @@
         const b = Math.round(120 * (1 - t));
         const idx = (ry * res + cx) * 4;
         img.data[idx] = r; img.data[idx + 1] = g; img.data[idx + 2] = b;
-        img.data[idx + 3] = Math.round(Math.min(215, Math.pow(t, 0.7) * 215));
+        img.data[idx + 3] = Math.round(Math.min(155, Math.pow(t, 0.75) * 155));
       }
     }
     postCtx.putImageData(img, 0, 0);
@@ -992,7 +999,7 @@
     srcCore.position.set(sx, sz, -sy);
     srcRing.position.set(sx, sz, -sy);
 
-    // Gas filament sprites
+    // Gas filament sprites (translucent tinted ribbons — legible even under 5x leaks!)
     const fils = s.filaments;
     for (let i = 0; i < MAX_SPRITES; i++) {
       const sp = sprites[i];
@@ -1000,11 +1007,11 @@
         const [fx, fy, fz, sig, alpha] = fils[i];
         sp.visible = true;
         sp.position.set(fx, fz, -fy);
-        const sc = Math.max(0.28, sig * 2.9);
+        const sc = Math.max(0.24, Math.min(1.35, sig * 1.65));
         sp.scale.set(sc, sc, 1);
-        const [r, g, b] = colorRamp(Math.min(1, alpha * 0.9 + (isHeavy ? 0.1 : fz / 3.0 * 0.4)), isHeavy);
-        sp.material.color.setRGB(r / 255, g / 255, b / 255);
-        sp.material.opacity = Math.max(0.05, alpha * 0.34);
+        const [r, g, b] = colorRamp(Math.min(1, alpha * 0.85 + (isHeavy ? 0.12 : (fz / 3.0) * 0.25)), isHeavy);
+        sp.material.color.setRGB((r / 255) * 0.88, (g / 255) * 0.88, (b / 255) * 0.92);
+        sp.material.opacity = Math.max(0.03, Math.min(0.22, alpha * 0.16));
       } else sp.visible = false;
     }
 
@@ -1108,7 +1115,7 @@
     beaconMat.color.setHex(colHex);
     stripMat.color.setHex(currentSafetyLevel === "CRITICAL" ? colHex : 0x38bdf8);
     alarmLight.color.setHex(colHex);
-    alarmLight.intensity = 0.5 + 1.1 * intensity;
+    alarmLight.intensity = 0.22 + 0.32 * intensity;
 
     controls.update();
     renderer.render(scene, camera);
