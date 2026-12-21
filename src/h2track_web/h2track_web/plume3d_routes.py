@@ -5,11 +5,14 @@ Runs the real NumPy FilamentEngine from h2track_gas_sim server-side and streams
 and heatmap slices to the Three.js WebGL console at /plume3d.
 """
 
-from __future__ import annotations
-
 import asyncio
 import json
 import logging
+try:
+    from fastapi import WebSocket, WebSocketDisconnect
+except ImportError:  # pragma: no cover
+    WebSocket = object  # type: ignore[misc,assignment]
+    WebSocketDisconnect = Exception  # type: ignore[misc,assignment]
 from pathlib import Path
 from typing import Any
 
@@ -235,7 +238,6 @@ def _resolve_static_dir() -> Path | None:
 
 def register_plume3d_routes(app: Any) -> None:
     """Attach /plume3d, /vendor static files, /api/plume3d/meta, and /ws/plume3d."""
-    from fastapi import WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
 
