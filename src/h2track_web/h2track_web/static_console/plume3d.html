@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>H2Track 3D Plume Studio · 氢气泄漏扩散仿真</title>
+<title>H2Track 3D Digital Twin Studio · 氢能车间泄漏追踪仿真</title>
 <style>
   :root {
     --bg: #050a14;
-    --panel: rgba(9, 17, 32, 0.78);
-    --border: rgba(56, 189, 248, 0.22);
+    --panel: rgba(8, 15, 29, 0.80);
+    --border: rgba(56, 189, 248, 0.24);
     --text: #e2e8f0;
     --muted: #8fa3bf;
     --accent: #38bdf8;
@@ -23,6 +23,19 @@
   #canvas-wrap { position: fixed; inset: 0; }
   canvas { display: block; }
 
+  /* Critical %LEL screen edge pulse vignette */
+  #alarm-vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 6;
+    box-shadow: inset 0 0 120px rgba(244, 63, 94, 0);
+    transition: box-shadow 0.35s ease;
+  }
+  #alarm-vignette.warn { box-shadow: inset 0 0 90px rgba(251, 191, 36, 0.26); }
+  #alarm-vignette.critical { animation: critPulse 1.0s ease-in-out infinite; }
+  @keyframes critPulse {
+    0%, 100% { box-shadow: inset 0 0 130px rgba(244, 63, 94, 0.52); }
+    50% { box-shadow: inset 0 0 70px rgba(244, 63, 94, 0.14); }
+  }
+
   .hud { position: fixed; z-index: 10; pointer-events: none; }
   .card {
     pointer-events: auto;
@@ -31,120 +44,162 @@
     -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--border);
     border-radius: 14px;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255,255,255,0.06);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255,255,255,0.06);
   }
 
-  /* Top bar */
-  #topbar { top: 14px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .brand { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+  #topbar { top: 12px; left: 14px; right: 14px; display: flex; align-items: stretch; justify-content: space-between; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 9px 15px; }
   .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
     box-shadow: 0 0 14px var(--accent); animation: pulse 2s infinite; }
   @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.65; } }
-  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.4px; }
-  .brand span { font-size: 11px; color: var(--muted); display: block; }
+  .brand h1 { font-size: 14.5px; font-weight: 700; letter-spacing: 0.35px; }
+  .brand span { font-size: 10.5px; color: var(--muted); display: block; margin-top: 1px; }
 
-  .kpi-strip { display: flex; gap: 8px; flex-wrap: wrap; }
-  .kpi { padding: 8px 13px; min-width: 96px; text-align: left; }
-  .kpi .k-lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
-  .kpi .k-val { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .mode-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .kpi-strip { display: flex; gap: 7px; flex-wrap: nowrap; }
+  .kpi { padding: 7px 11px; min-width: 84px; }
+  .kpi .k-lbl { font-size: 9.5px; color: var(--muted); letter-spacing: 0.5px; white-space: nowrap; }
+  .kpi .k-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
+  .mode-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
   .mode-PATROL { background: rgba(56,189,248,0.18); color: #7dd3fc; }
   .mode-SEEK_CONFIRM { background: rgba(251,191,36,0.2); color: #fde68a; }
   .mode-SEEK_TRACK { background: rgba(251,113,133,0.22); color: #fda4af; }
   .mode-SOURCE_FOUND { background: rgba(52,211,153,0.22); color: #6ee7b7; }
 
+  /* %LEL Safety Banner Gauge */
+  #safety-bar { top: 72px; right: 14px; width: 356px; padding: 9px 13px; }
+  .safe-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 5px; }
+  .safe-badge { font-weight: 700; letter-spacing: 0.4px; }
+  .safe-NORMAL { color: var(--ok); }
+  .safe-WARNING { color: var(--warn); }
+  .safe-CRITICAL { color: var(--danger); }
+  .lel-track { height: 8px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; position: relative; }
+  .lel-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.2s linear, background 0.25s;
+    background: linear-gradient(90deg, #10b981, #34d399); }
+  .lel-marks { display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); margin-top: 3px; }
+
   /* Left Control Panel */
-  #controls { top: 82px; left: 16px; width: 274px; max-height: calc(100vh - 104px); overflow-y: auto; padding: 14px; }
-  .sec-title { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 1px;
-    text-transform: uppercase; margin: 12px 0 6px; display: flex; justify-content: space-between; }
+  #controls { top: 72px; left: 14px; width: 272px; max-height: calc(100vh - 88px); overflow-y: auto; padding: 13px; }
+  .sec-title { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 0.8px;
+    text-transform: uppercase; margin: 11px 0 5px; display: flex; justify-content: space-between; align-items: center; }
   .sec-title:first-child { margin-top: 0; }
   select, button {
-    width: 100%; background: rgba(15, 28, 52, 0.85); color: var(--text);
-    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px;
-    padding: 7px 10px; font-size: 12px; outline: none; cursor: pointer; transition: 0.15s;
+    width: 100%; background: rgba(15, 28, 52, 0.88); color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.24); border-radius: 8px;
+    padding: 6px 9px; font-size: 11.5px; outline: none; cursor: pointer; transition: 0.15s;
   }
   select:hover, button:hover { border-color: var(--accent); }
-  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
-  .btn-row-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-top: 6px; }
-  .btn-sm { padding: 6px 4px; font-size: 11px; text-align: center; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 5px; }
+  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin-top: 5px; }
   .btn-primary { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.55); font-weight: 600; }
-  .btn-gas { padding: 6px 8px; font-size: 11px; font-weight: 600; }
-  .btn-gas.active { background: rgba(56, 189, 248, 0.28); border-color: var(--accent); color: #fff; }
-  .btn-gas.active-eth { background: rgba(167, 139, 250, 0.28); border-color: var(--accent2); color: #fff; }
+  .btn-pill { padding: 5px 4px; font-size: 10.5px; font-weight: 600; text-align: center; }
+  .btn-pill.active { background: rgba(56, 189, 248, 0.28); border-color: var(--accent); color: #fff; }
+  .btn-pill.active-eth { background: rgba(167, 139, 250, 0.28); border-color: var(--accent2); color: #fff; }
+  .btn-pill.active-gold { background: rgba(251, 191, 36, 0.24); border-color: var(--warn); color: #fff; }
 
-  .slider-row { margin-top: 7px; }
-  .slider-row label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .slider-row { margin-top: 6px; }
+  .slider-row label { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); margin-bottom: 2px; }
   .slider-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
   input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
-  .hint { font-size: 10.5px; color: var(--muted); line-height: 1.45; margin-top: 10px;
-    padding: 8px 9px; border-radius: 8px; background: rgba(56, 189, 248, 0.06); border: 1px dashed rgba(56,189,248,0.25); }
+  .toggle-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text); cursor: pointer;
+    background: rgba(15,28,52,0.7); border: 1px solid rgba(148,163,184,0.22); border-radius: 7px; padding: 4px 7px; }
+  .chk input { accent-color: var(--accent); cursor: pointer; }
 
-  /* Right Telemetry Chart */
-  #telemetry { right: 16px; bottom: 16px; width: 356px; padding: 12px 14px; }
-  .chart-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-  .chart-hdr h2 { font-size: 12px; font-weight: 600; }
-  .legend { display: flex; gap: 10px; font-size: 10px; color: var(--muted); }
-  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
-  #wave-canvas { width: 100%; height: 118px; display: block; border-radius: 8px; background: rgba(2, 8, 20, 0.6); }
+  .hint { font-size: 10px; color: var(--muted); line-height: 1.42; margin-top: 9px;
+    padding: 7px 8px; border-radius: 8px; background: rgba(56, 189, 248, 0.06); border: 1px dashed rgba(56,189,248,0.24); }
 
-  /* Compact bottom-left link */
-  #cam-bar { bottom: 16px; left: 306px; display: flex; gap: 6px; padding: 6px 8px; }
-  #cam-bar button { width: auto; padding: 5px 10px; font-size: 11px; white-space: nowrap; }
-  .gust-badge { color: var(--warn); font-weight: 700; margin-left: 4px; }
+  /* Right Telemetry Charts */
+  #telemetry { right: 14px; bottom: 14px; width: 356px; padding: 11px 13px; }
+  .chart-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .chart-hdr h2 { font-size: 11px; font-weight: 600; }
+  .legend { display: flex; gap: 8px; font-size: 9.5px; color: var(--muted); }
+  .legend i { display: inline-block; width: 9px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 3px; }
+  #wave-canvas { width: 100%; height: 96px; display: block; border-radius: 7px; background: rgba(2, 8, 20, 0.6); }
+  #ent-canvas { width: 100%; height: 60px; display: block; border-radius: 7px; background: rgba(2, 8, 20, 0.6); margin-top: 6px; }
 
-  #conn-badge { position: fixed; top: 82px; right: 16px; padding: 5px 10px; font-size: 11px; border-radius: 999px; }
-  #conn-badge.ok { color: var(--ok); }
-  #conn-badge.err { color: var(--danger); }
+  /* Bottom Camera Bar */
+  #cam-bar { bottom: 14px; left: 300px; display: flex; gap: 5px; padding: 6px 7px; }
+  #cam-bar button { width: auto; padding: 5px 9px; font-size: 10.5px; white-space: nowrap; }
+  .gust-badge { color: var(--warn); font-weight: 700; }
+  #conn-pill { font-size: 10px; color: var(--ok); font-weight: 600; }
+  #conn-pill.err { color: var(--danger); }
 
-  /* Colorbar */
-  .cbar { margin-top: 8px; }
-  .cbar-grad { height: 7px; border-radius: 4px;
-    background: linear-gradient(90deg, rgba(14,165,233,0.1), #06b6d4, #38bdf8, #fbbf24, #fb7185); }
-  .cbar-lbls { display: flex; justify-content: space-between; font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+  .cbar { margin-top: 6px; }
+  .cbar-grad { height: 6px; border-radius: 4px;
+    background: linear-gradient(90deg, rgba(14,165,233,0.12), #06b6d4, #38bdf8, #fbbf24, #fb7185); }
+  .cbar-lbls { display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); margin-top: 2px; }
 </style>
 </head>
 <body>
 <div id="canvas-wrap"></div>
+<div id="alarm-vignette"></div>
 
-<!-- Top Bar -->
+<!-- Top KPI Header -->
 <div id="topbar" class="hud">
   <div class="card brand">
     <div class="brand-dot" id="status-dot"></div>
     <div>
-      <h1>H2Track 3D Plume Studio</h1>
-      <span>障碍物感知 · 3D 阵发气丝 · 时变 OU 风场 · 双高度传感</span>
+      <h1>H2Track 3D Digital Twin Studio</h1>
+      <span>储氢车间 · 3D 阵发气丝 · 贝叶斯粒子滤波 · 防爆 %LEL 联动 <em id="conn-pill">● 连接中...</em></span>
     </div>
   </div>
   <div class="kpi-strip">
     <div class="card kpi"><div class="k-lbl">任务状态</div><div class="k-val"><span id="k-mode" class="mode-pill mode-PATROL">PATROL</span></div></div>
     <div class="card kpi"><div class="k-lbl">气团均值高度</div><div class="k-val" id="k-z">-- m</div></div>
-    <div class="card kpi"><div class="k-lbl">高层 1.2m</div><div class="k-val" id="k-high" style="color:#38bdf8">-- ppm</div></div>
-    <div class="card kpi"><div class="k-lbl">低层 0.3m</div><div class="k-val" id="k-low" style="color:#a78bfa">-- ppm</div></div>
-    <div class="card kpi"><div class="k-lbl">垂直差 ΔC</div><div class="k-val" id="k-delta">--</div></div>
-    <div class="card kpi"><div class="k-lbl">实时风速/风向</div><div class="k-val" id="k-wind">--</div></div>
+    <div class="card kpi"><div class="k-lbl">高层 1.2m</div><div class="k-val" id="k-high" style="color:#38bdf8">--</div></div>
+    <div class="card kpi"><div class="k-lbl">低层 0.3m</div><div class="k-val" id="k-low" style="color:#a78bfa">--</div></div>
+    <div class="card kpi"><div class="k-lbl">PF 估计误差</div><div class="k-val" id="k-err" style="color:#fbbf24">-- m</div></div>
+    <div class="card kpi"><div class="k-lbl">后验熵</div><div class="k-val" id="k-ent" style="color:#34d399">-- bits</div></div>
+    <div class="card kpi"><div class="k-lbl">风速/风向</div><div class="k-val" id="k-wind">--</div></div>
   </div>
 </div>
 
-<!-- Connection badge -->
-<div id="conn-badge" class="hud card ok">● 连接实时物理引擎...</div>
+<!-- %LEL Safety Bar -->
+<div id="safety-bar" class="hud card">
+  <div class="safe-hdr">
+    <span class="safe-badge safe-NORMAL" id="safe-label">🛡 安全巡检 · NORMAL</span>
+    <b id="safe-pct" style="font-variant-numeric:tabular-nums">0.0% LEL</b>
+  </div>
+  <div class="lel-track"><div class="lel-fill" id="lel-fill"></div></div>
+  <div class="lel-marks"><span>0%</span><span>10% 预警</span><span>25% 危险告警</span><span>50%+</span></div>
+</div>
 
 <!-- Left Control Panel -->
 <div id="controls" class="hud card">
-  <div class="sec-title"><span>工厂/实验室场景</span></div>
+  <div class="sec-title"><span>工厂 / 实验室场景</span></div>
   <select id="sel-scene"></select>
 
-  <div class="sec-title"><span>气体介质（对比浮力行为）</span></div>
+  <div class="sec-title"><span>气体介质（浮力行为对比）</span></div>
   <div class="btn-row">
-    <button id="btn-h2" class="btn-gas active">H₂ 氢气 · 上升贴顶</button>
-    <button id="btn-eth" class="btn-gas">酒精 · 下沉贴地</button>
+    <button id="btn-h2" class="btn-pill active">H₂ 氢气 · 上升贴顶</button>
+    <button id="btn-eth" class="btn-pill">酒精 · 下沉贴地</button>
   </div>
-  <select id="sel-gas" style="margin-top:6px"></select>
+  <select id="sel-gas" style="margin-top:5px"></select>
+
+  <div class="sec-title"><span>底盘热力图图层</span></div>
+  <div class="btn-row-3">
+    <button class="btn-pill active" data-ov="conc">浓度切片</button>
+    <button class="btn-pill" data-ov="post">后验概率</button>
+    <button class="btn-pill" data-ov="both">双层叠加</button>
+  </div>
+
+  <div class="sec-title"><span>3D 可视化图层</span></div>
+  <div class="toggle-row">
+    <label class="chk"><input type="checkbox" id="chk-pf" checked />粒子云</label>
+    <label class="chk"><input type="checkbox" id="chk-props" checked />罐/管道/货架</label>
+    <label class="chk"><input type="checkbox" id="chk-fans" checked />顶棚排风扇</label>
+    <label class="chk"><input type="checkbox" id="chk-led" checked />防爆灯带</label>
+  </div>
 
   <div class="sec-title"><span>传感器动态特性</span></div>
   <select id="sel-sensor"></select>
 
-  <div class="sec-title"><span>风场控制</span><span id="gust-flag"></span></div>
+  <div class="sec-title"><span>风场与泄漏强度</span><span id="gust-flag"></span></div>
   <select id="sel-wind-mode"></select>
+  <div class="slider-row">
+    <label>泄漏倍率 (触发 %LEL 告警) <b id="lbl-leak">1.0×</b></label>
+    <input id="rng-leak" type="range" min="0.5" max="5.0" step="0.25" value="1.0" />
+  </div>
   <div class="slider-row">
     <label>平均风速 <b id="lbl-ws">0.55 m/s</b></label>
     <input id="rng-ws" type="range" min="0" max="1.6" step="0.05" value="0.55" />
@@ -153,10 +208,8 @@
     <label>主风向角 <b id="lbl-wd">-12°</b></label>
     <input id="rng-wd" type="range" min="-180" max="180" step="5" value="-12" />
   </div>
-
-  <div class="sec-title"><span>2D 浓度切片高度</span></div>
   <div class="slider-row">
-    <label>切片平面 z <b id="lbl-sz">1.20 m</b></label>
+    <label>浓度切片高度 z <b id="lbl-sz">1.20 m</b></label>
     <input id="rng-sz" type="range" min="0.15" max="2.50" step="0.05" value="1.20" />
   </div>
   <div class="cbar">
@@ -164,110 +217,122 @@
     <div class="cbar-lbls"><span>0</span><span>15</span><span>40</span><span>80+ ppm</span></div>
   </div>
 
-  <div class="btn-row" style="margin-top:10px">
+  <div class="btn-row" style="margin-top:9px">
     <button id="btn-pause" class="btn-primary">⏸ 暂停</button>
-    <button id="btn-reset">↻ 重置烟羽</button>
+    <button id="btn-reset">↻ 重置仿真</button>
   </div>
   <div class="hint">
-    🖱 <b>拖拽旋转 / 滚轮缩放</b> 3D 车间<br/>
-    📍 <b>按住 Shift + 点击地面</b> 实时移动泄漏源<br/>
-    💡 切换「H₂ / 酒精」感受浮力差异与顶棚聚积
+    🖱 <b>拖拽旋转 / 滚轮缩放</b> 3D 氢能车间<br/>
+    📍 <b>Shift + 点击地面</b> 迁移储氢漏点阀门<br/>
+    🔥 拉高「泄漏倍率」看墙壁防爆 LED 从绿→黄→红爆闪
   </div>
 </div>
 
-<!-- Camera Preset Bar -->
+<!-- Camera Bar -->
 <div id="cam-bar" class="hud card">
   <button data-cam="iso">等轴全景</button>
   <button data-cam="top">俯视热力</button>
   <button data-cam="ceiling">平视浮升层</button>
-  <button data-cam="source">聚焦漏点</button>
+  <button data-cam="tank">聚焦储氢罐</button>
   <button onclick="location.href='/dashboard'">← 控制台</button>
 </div>
 
-<!-- Bottom-Right Dual-Height Waveform Chart -->
+<!-- Right Telemetry Charts -->
 <div id="telemetry" class="hud card">
   <div class="chart-hdr">
-    <h2>双高度实时浓度曲线（真实 vs 传感器滞后）</h2>
+    <h2>双高度传感器波形（滞后 vs 真实）</h2>
     <div class="legend">
       <span><i style="background:#38bdf8"></i>1.2m</span>
       <span><i style="background:#a78bfa"></i>0.3m</span>
-      <span><i style="background:#fbbf24"></i>真实值</span>
+      <span><i style="background:#fbbf24"></i>真值</span>
     </div>
   </div>
-  <canvas id="wave-canvas" width="660" height="220"></canvas>
+  <canvas id="wave-canvas" width="660" height="190"></canvas>
+  <div class="chart-hdr" style="margin-top:7px;margin-bottom:2px">
+    <h2>后验信息熵收敛 &amp; %LEL 安全趋势</h2>
+    <div class="legend">
+      <span><i style="background:#34d399"></i>熵(bits)</span>
+      <span><i style="background:#fb7185"></i>%LEL</span>
+    </div>
+  </div>
+  <canvas id="ent-canvas" width="660" height="118"></canvas>
 </div>
 
 <script src="/vendor/three.min.js"></script>
 <script src="/vendor/OrbitControls.js"></script>
 <script>
 (() => {
-  // === 1. Scene & Renderer Setup ===
+  // === 1. Renderer & Scene ===
   const wrap = document.getElementById("canvas-wrap");
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.18;
   wrap.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x050a14);
-  scene.fog = new THREE.FogExp2(0x050a14, 0.032);
+  scene.background = new THREE.Color(0x040912);
+  scene.fog = new THREE.FogExp2(0x040912, 0.026);
 
-  // Coordinate mapping: Physics (x, y, z-up) -> Three.js (x, z, -y)
-  const toThree = (x, y, z) => new THREE.Vector3(x, z, -y);
-
-  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
-  camera.position.set(8.8, 7.6, 9.2);
-
+  const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 140);
+  camera.position.set(9.4, 7.8, 9.8);
   const controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
-  controls.target.set(-0.4, 0.9, -0.4);
   controls.maxPolarAngle = Math.PI * 0.495;
 
-  // Lighting
-  scene.add(new THREE.AmbientLight(0x8bb8e8, 0.55));
-  const key = new THREE.DirectionalLight(0xe0f2fe, 0.95);
-  key.position.set(9, 14, 8);
+  // Industrial studio lighting
+  scene.add(new THREE.AmbientLight(0x8bb8e8, 0.58));
+  const key = new THREE.DirectionalLight(0xf0f9ff, 1.05);
+  key.position.set(10, 15, 9);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x38bdf8, 0.45);
-  rim.position.set(-10, 6, -9);
+  const rim = new THREE.DirectionalLight(0x38bdf8, 0.55);
+  rim.position.set(-10, 7, -10);
   scene.add(rim);
+  const alarmLight = new THREE.PointLight(0x10b981, 0.85, 22);
+  alarmLight.position.set(0, 2.5, 0);
+  scene.add(alarmLight);
 
-  // Groups
   const envGroup = new THREE.Group();
-  scene.add(envGroup);
+  const propsGroup = new THREE.Group();
+  const fanGroup = new THREE.Group();
+  const ledGroup = new THREE.Group();
+  scene.add(envGroup, propsGroup, fanGroup, ledGroup);
 
-  // === 2. Soft Radial Sprite Texture for Volumetric Gas Filaments ===
-  function makeGlowTexture() {
+  // Soft radial glow sprite texture
+  function makeGlowTexture(sharp = false) {
     const c = document.createElement("canvas");
     c.width = 128; c.height = 128;
     const ctx = c.getContext("2d");
-    const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    g.addColorStop(0.0, "rgba(255,255,255,0.92)");
-    g.addColorStop(0.28, "rgba(255,255,255,0.52)");
-    g.addColorStop(0.62, "rgba(255,255,255,0.14)");
-    g.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    const g = ctx.createRadialGradient(64, 64, sharp ? 2 : 4, 64, 64, 62);
+    if (sharp) {
+      g.addColorStop(0.0, "rgba(255,255,255,1.0)");
+      g.addColorStop(0.25, "rgba(255,255,255,0.85)");
+      g.addColorStop(0.55, "rgba(255,255,255,0.25)");
+      g.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    } else {
+      g.addColorStop(0.0, "rgba(255,255,255,0.92)");
+      g.addColorStop(0.3, "rgba(255,255,255,0.50)");
+      g.addColorStop(0.65, "rgba(255,255,255,0.13)");
+      g.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    }
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
     return new THREE.CanvasTexture(c);
   }
-  const glowTex = makeGlowTexture();
+  const glowTex = makeGlowTexture(false);
+  const pfTex = makeGlowTexture(true);
 
-  // Dynamic filament cloud (sprite pool for smooth soft scaling per filament)
+  // === 2. Volumetric Gas Filament Pool ===
   const MAX_SPRITES = 420;
   const spriteGroup = new THREE.Group();
   scene.add(spriteGroup);
   const sprites = [];
   for (let i = 0; i < MAX_SPRITES; i++) {
     const mat = new THREE.SpriteMaterial({
-      map: glowTex,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0,
-      color: 0x38bdf8,
+      map: glowTex, transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending, opacity: 0, color: 0x38bdf8,
     });
     const sp = new THREE.Sprite(mat);
     sp.visible = false;
@@ -275,135 +340,241 @@
     sprites.push(sp);
   }
 
-  // === 3. 2D Slice Heatmap Plane ===
+  // === 3. 3D Particle Filter Cloud + Posterior Lock-On Reticle ===
+  const MAX_PF = 260;
+  const pfPos = new Float32Array(MAX_PF * 3);
+  const pfCol = new Float32Array(MAX_PF * 3);
+  const pfGeo = new THREE.BufferGeometry();
+  pfGeo.setAttribute("position", new THREE.BufferAttribute(pfPos, 3));
+  pfGeo.setAttribute("color", new THREE.BufferAttribute(pfCol, 3));
+  const pfMat = new THREE.PointsMaterial({
+    size: 0.34, map: pfTex, vertexColors: true, transparent: true,
+    opacity: 0.88, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const pfCloud = new THREE.Points(pfGeo, pfMat);
+  scene.add(pfCloud);
+
+  // Posterior estimate lock-on ellipse + vertical holographic beam
+  const estGroup = new THREE.Group();
+  const estRingGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+  estRingGeo.rotateX(-Math.PI / 2);
+  const estRing = new THREE.Mesh(estRingGeo, new THREE.MeshBasicMaterial({
+    color: 0x34d399, transparent: true, opacity: 0.78, side: THREE.DoubleSide,
+  }));
+  estGroup.add(estRing);
+  const estPin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.018, 0.018, 2.5, 10),
+    new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.55 })
+  );
+  estPin.position.y = 1.25;
+  estGroup.add(estPin);
+  const estHead = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.11, 0),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24 })
+  );
+  estHead.position.y = 2.55;
+  estGroup.add(estHead);
+  scene.add(estGroup);
+
+  // === 4. Dual Floor Overlays: Concentration Slice & Posterior Heatmap ===
   const sliceCanvas = document.createElement("canvas");
   sliceCanvas.width = 34; sliceCanvas.height = 34;
   const sliceCtx = sliceCanvas.getContext("2d");
   const sliceTex = new THREE.CanvasTexture(sliceCanvas);
   sliceTex.magFilter = THREE.LinearFilter;
-  sliceTex.minFilter = THREE.LinearFilter;
   const sliceMat = new THREE.MeshBasicMaterial({
-    map: sliceTex,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
+    map: sliceTex, transparent: true, opacity: 0.68, depthWrite: false,
+    blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
-  let sliceMesh = null;
 
-  // === 4. Leak Source Beacon ===
-  const srcGroup = new THREE.Group();
+  const postCanvas = document.createElement("canvas");
+  postCanvas.width = 24; postCanvas.height = 24;
+  const postCtx = postCanvas.getContext("2d");
+  const postTex = new THREE.CanvasTexture(postCanvas);
+  postTex.magFilter = THREE.LinearFilter;
+  const postMat = new THREE.MeshBasicMaterial({
+    map: postTex, transparent: true, opacity: 0.72, depthWrite: false,
+    blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+  let sliceMesh = null, postMesh = null, floorPlane = null;
+  let overlayMode = "conc"; // "conc" | "post" | "both"
+
+  // === 5. Procedural Hydrogen Storage Tank Skid + Leak Valve ===
+  const tankSkid = new THREE.Group();
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.78, roughness: 0.24 });
+  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.4 });
+  const hazardYellow = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.2, roughness: 0.45 });
+  const h2BlueBand = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0369a1, emissiveIntensity: 0.35 });
+
+  // Skid base plate
+  const skidBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.06, 0.66), darkSteelMat);
+  skidBase.position.set(-0.34, 0.03, 0);
+  tankSkid.add(skidBase);
+  // Twin vertical pressurized H2 cylinders
+  [-0.17, 0.17].forEach((tz, idx) => {
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 1.05, 22), steelMat);
+    cyl.position.set(-0.34, 0.58, tz);
+    tankSkid.add(cyl);
+    const domeTop = new THREE.Mesh(new THREE.SphereGeometry(0.14, 20, 12), steelMat);
+    domeTop.scale.set(1, 0.72, 1);
+    domeTop.position.set(-0.34, 1.10, tz);
+    tankSkid.add(domeTop);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.143, 0.143, 0.12, 22), h2BlueBand);
+    band.position.set(-0.34, 0.85, tz);
+    tankSkid.add(band);
+    // Valve neck
+    const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.18, 12), hazardYellow);
+    valve.position.set(-0.34, 1.24, tz);
+    tankSkid.add(valve);
+  });
+  // Manifold pipe bridging tanks to leak flange nozzle at origin (0, srcZ, 0)
+  const manifold = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 12), steelMat);
+  manifold.rotation.z = Math.PI / 2;
+  manifold.position.set(-0.18, 0.65, 0);
+  tankSkid.add(manifold);
+  const riser = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.64, 12), steelMat);
+  riser.position.set(-0.34, 0.96, 0);
+  tankSkid.add(riser);
+  // Pressure gauge dial
+  const gauge = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055, 0.055, 0.025, 16).rotateZ(Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xe2e8f0 })
+  );
+  gauge.position.set(-0.18, 0.77, 0);
+  tankSkid.add(gauge);
+  // Yellow safety bollards protecting tank skid
+  [[-0.76, -0.28], [-0.76, 0.28], [0.06, -0.28], [0.06, 0.28]].forEach(([bx, bz]) => {
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.52, 10), hazardYellow);
+    b.position.set(bx, 0.26, bz);
+    tankSkid.add(b);
+  });
+  // Glowing leak flange beacon right at (0, sz, 0)
   const srcCore = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 18, 18),
+    new THREE.SphereGeometry(0.11, 18, 18),
     new THREE.MeshBasicMaterial({ color: 0xfb7185 })
   );
-  srcGroup.add(srcCore);
-  const srcRingGeo = new THREE.RingGeometry(0.22, 0.30, 32);
+  const srcRingGeo = new THREE.RingGeometry(0.18, 0.27, 32);
   srcRingGeo.rotateX(-Math.PI / 2);
-  const srcRingMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.8, side: THREE.DoubleSide });
+  const srcRingMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
   const srcRing = new THREE.Mesh(srcRingGeo, srcRingMat);
-  srcGroup.add(srcRing);
-  const srcStem = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.025, 0.025, 1.0, 10),
-    new THREE.MeshStandardMaterial({ color: 0xfb7185, emissive: 0x9f1239, emissiveIntensity: 0.6 })
-  );
-  srcStem.position.y = -0.5;
-  srcGroup.add(srcStem);
-  scene.add(srcGroup);
+  scene.add(tankSkid, srcCore, srcRing);
 
-  // === 5. Animated 3D ROS Robot with Dual-Height Sensor Mast ===
+  // === 6. Animated 3D ROS Robot (Dual-Height Mast + Rotating Safety Strobe) ===
   const robotGroup = new THREE.Group();
-  // Chassis
   const chassis = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.14, 0.34),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.35 })
+    new THREE.BoxGeometry(0.48, 0.14, 0.36),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.58, roughness: 0.32 })
   );
   chassis.position.y = 0.11;
   robotGroup.add(chassis);
-  // Glowing accent strip
-  const strip = new THREE.Mesh(
-    new THREE.BoxGeometry(0.48, 0.025, 0.36),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
-  );
+  const stripMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+  const strip = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.026, 0.38), stripMat);
   strip.position.y = 0.15;
   robotGroup.add(strip);
-  // Wheels
-  const wGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.05, 16);
+  const wGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.055, 16);
   wGeo.rotateX(Math.PI / 2);
   const wMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
-  [[-0.08, 0.19], [-0.08, -0.19], [0.12, 0.19], [0.12, -0.19]].forEach(([wx, wz]) => {
+  [[-0.09, 0.20], [-0.09, -0.20], [0.13, 0.20], [0.13, -0.20]].forEach(([wx, wz]) => {
     const w = new THREE.Mesh(wGeo, wMat);
     w.position.set(wx, 0.075, wz);
     robotGroup.add(w);
   });
-  // LiDAR turret
   const lidar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.07, 0.075, 0.07, 20),
-    new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.5 })
+    new THREE.CylinderGeometry(0.072, 0.076, 0.075, 20),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.6 })
   );
-  lidar.position.set(0.11, 0.22, 0);
+  lidar.position.set(0.12, 0.22, 0);
   robotGroup.add(lidar);
   const lidarRing = new THREE.Mesh(
     new THREE.RingGeometry(0.28, 0.33, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
   );
   lidarRing.position.y = 0.03;
   robotGroup.add(lidarRing);
-  // Vertical carbon mast (1.28m)
+  // Vertical carbon mast
   const mast = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.014, 0.018, 1.28, 12),
-    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.3 })
+    new THREE.CylinderGeometry(0.014, 0.019, 1.32, 12),
+    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.72, roughness: 0.28 })
   );
-  mast.position.set(-0.10, 0.64, 0);
+  mast.position.set(-0.11, 0.66, 0);
   robotGroup.add(mast);
-  // Dual-height sensor beads (z_low=0.3m, z_high=1.2m)
   const beadLowMat = new THREE.MeshBasicMaterial({ color: 0xa78bfa });
-  const beadLow = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), beadLowMat);
-  beadLow.position.set(-0.10, 0.30, 0);
+  const beadLow = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 14), beadLowMat);
+  beadLow.position.set(-0.11, 0.30, 0);
   robotGroup.add(beadLow);
   const beadHighMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-  const beadHigh = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 14), beadHighMat);
-  beadHigh.position.set(-0.10, 1.20, 0);
+  const beadHigh = new THREE.Mesh(new THREE.SphereGeometry(0.064, 14, 14), beadHighMat);
+  beadHigh.position.set(-0.11, 1.20, 0);
   robotGroup.add(beadHigh);
-  // Top ultrasonic anemometer cap
+  // Top ultrasonic anemometer + Ex-proof safety beacon dome
   const anemo = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.048, 0.048, 0.055, 16),
-    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.6, roughness: 0.35 })
+    new THREE.CylinderGeometry(0.05, 0.05, 0.05, 16),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.3 })
   );
-  anemo.position.set(-0.10, 1.30, 0);
+  anemo.position.set(-0.11, 1.31, 0);
   robotGroup.add(anemo);
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 14), beaconMat);
+  beacon.position.set(-0.11, 1.38, 0);
+  robotGroup.add(beacon);
   scene.add(robotGroup);
 
-  // Robot trajectory ribbon
   const trailGeo = new THREE.BufferGeometry();
   const trailPos = new Float32Array(160 * 3);
   trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
-  const trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 }));
-  scene.add(trailLine);
+  scene.add(new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.68 })));
 
-  // === 6. Animated Wind Field Streamlines ===
-  const windArrowGroup = new THREE.Group();
+  // === 7. Wind Streamlines ===
   const windArrows = [];
-  for (let i = 0; i < 18; i++) {
-    const arr = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1.6, 0), 0.7, 0x38bdf8, 0.16, 0.09);
-    arr.line.material.transparent = true;
-    arr.line.material.opacity = 0.28;
-    arr.cone.material.transparent = true;
-    arr.cone.material.opacity = 0.38;
-    windArrowGroup.add(arr);
-    windArrows.push({ helper: arr, phase: Math.random(), row: (i % 6) / 5, col: Math.floor(i / 6) / 2 });
+  for (let i = 0; i < 16; i++) {
+    const arr = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1.9, 0), 0.7, 0x38bdf8, 0.15, 0.085);
+    arr.line.material.transparent = true; arr.line.material.opacity = 0.24;
+    arr.cone.material.transparent = true; arr.cone.material.opacity = 0.34;
+    scene.add(arr);
+    windArrows.push({ helper: arr, row: (i % 4) / 3, col: Math.floor(i / 4) / 3 });
   }
-  scene.add(windArrowGroup);
 
-  // === 7. Build Real Map Geometry ===
+  // === 8. Build Real Map + Industrial Factory Props (Pipes, Racks, Trusses, Fans, %LEL LEDs) ===
   let currentMap = null;
-  let floorPlane = null;
+  let fanRotors = [];
+  let ledMaterials = [];
+
+  function clearGroup(g) { while (g.children.length) g.remove(g.children[0]); }
+
+  function addRack(x, y, rotY = 0) {
+    const rack = new THREE.Group();
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x1e40af, metalness: 0.5, roughness: 0.45 });
+    const shelfMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.55, roughness: 0.5 });
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.7 });
+    [[-0.55, -0.22], [-0.55, 0.22], [0.55, -0.22], [0.55, 0.22]].forEach(([px, pz]) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.75, 0.05), postMat);
+      p.position.set(px, 0.875, pz);
+      rack.add(p);
+    });
+    [0.45, 1.0, 1.55].forEach(sy => {
+      const sh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.04, 0.48), shelfMat);
+      sh.position.set(0, sy, 0);
+      rack.add(sh);
+    });
+    [[-0.3, 0.65], [0.25, 0.65], [-0.15, 1.2], [0.3, 1.72]].forEach(([cx, cy]) => {
+      const cr = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.28, 0.34), crateMat);
+      cr.position.set(cx, cy, 0);
+      rack.add(cr);
+    });
+    rack.position.set(x, 0, -y);
+    rack.rotation.y = rotY;
+    propsGroup.add(rack);
+  }
+
   function buildMap(mapData) {
     currentMap = mapData;
-    while (envGroup.children.length) {
-      envGroup.remove(envGroup.children[0]);
-    }
+    clearGroup(envGroup);
+    clearGroup(propsGroup);
+    clearGroup(fanGroup);
+    clearGroup(ledGroup);
+    fanRotors = [];
+    ledMaterials = [];
+
     const w = mapData.x_max - mapData.x_min;
     const h = mapData.y_max - mapData.y_min;
     const cx = 0.5 * (mapData.x_min + mapData.x_max);
@@ -411,82 +582,156 @@
     const wh = mapData.wall_height || 2.6;
     const ch = mapData.ceiling_height || 2.8;
 
-    // Dark brushed concrete floor
-    const fGeo = new THREE.PlaneGeometry(w + 1.0, h + 1.0);
-    fGeo.rotateX(-Math.PI / 2);
-    const fMat = new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.9, metalness: 0.1 });
-    floorPlane = new THREE.Mesh(fGeo, fMat);
+    // Industrial epoxy concrete floor
+    const fMat = new THREE.MeshStandardMaterial({ color: 0x0a1322, roughness: 0.78, metalness: 0.16 });
+    floorPlane = new THREE.Mesh(new THREE.PlaneGeometry(w + 1.4, h + 1.4).rotateX(-Math.PI / 2), fMat);
     floorPlane.position.set(cx, 0, -cy);
     envGroup.add(floorPlane);
 
-    // Architectural grid
-    const grid = new THREE.GridHelper(Math.max(w, h) + 0.5, 20, 0x1e3a5f, 0x112038);
+    const grid = new THREE.GridHelper(Math.max(w, h) + 0.5, 22, 0x1e3a5f, 0x0f1f36);
     grid.position.set(cx, 0.008, -cy);
     envGroup.add(grid);
 
     // Extruded walls from real ROS occupancy map
     const wallMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2d44,
-      transparent: true,
-      opacity: 0.62,
-      roughness: 0.55,
-      metalness: 0.25,
+      color: 0x1c2b42, transparent: true, opacity: 0.58, roughness: 0.52, metalness: 0.28,
     });
-    const edgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.24 });
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.20 });
     for (const [bx, by, bw, bd] of mapData.boxes) {
       const geo = new THREE.BoxGeometry(bw, wh, bd);
       const mesh = new THREE.Mesh(geo, wallMat);
       mesh.position.set(bx, wh * 0.5, -by);
       envGroup.add(mesh);
       if (bw > 0.25 || bd > 0.25) {
-        const edges = new THREE.EdgesGeometry(geo);
-        const line = new THREE.LineSegments(edges, edgeMat);
+        const line = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
         line.position.copy(mesh.position);
         envGroup.add(line);
       }
     }
 
-    // Translucent overhead ceiling boundary frame (highlights H2 ceiling pooling zone!)
-    const ceilGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(w, 0.02, h));
-    const ceilFrame = new THREE.LineSegments(
-      ceilGeo,
-      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28 })
-    );
-    ceilFrame.position.set(cx, ch, -cy);
-    envGroup.add(ceilFrame);
+    // --- Overhead Steel Trusses & High-Pressure H2 Piping Network ---
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.75, roughness: 0.38 });
+    const pipeMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.82, roughness: 0.22 });
+    const pipeTagMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0x78350f, emissiveIntensity: 0.3 });
 
-    // Rebuild slice plane
+    // Overhead cross beams
+    for (let i = 0; i <= 3; i++) {
+      const bz = -mapData.y_min - (i / 3) * h;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, 0.07), trussMat);
+      beam.position.set(cx, ch, bz);
+      propsGroup.add(beam);
+    }
+    // Overhead stainless steel hydrogen supply pipeline along north & south walls
+    const pipeN = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, w - 0.6, 14).rotateZ(Math.PI / 2), pipeMat);
+    pipeN.position.set(cx, wh - 0.22, -mapData.y_max + 0.35);
+    propsGroup.add(pipeN);
+    const pipeS = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, w - 0.6, 14).rotateZ(Math.PI / 2), pipeMat);
+    pipeS.position.set(cx, wh - 0.22, -mapData.y_min - 0.35);
+    propsGroup.add(pipeS);
+    // Amber flange collars along overhead pipe
+    for (let i = 1; i <= 4; i++) {
+      const fx = mapData.x_min + (i / 5) * w;
+      const c1 = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.07, 14).rotateZ(Math.PI / 2), pipeTagMat);
+      c1.position.set(fx, wh - 0.22, -mapData.y_max + 0.35);
+      propsGroup.add(c1);
+      const c2 = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.07, 14).rotateZ(Math.PI / 2), pipeTagMat);
+      c2.position.set(fx, wh - 0.22, -mapData.y_min - 0.35);
+      propsGroup.add(c2);
+    }
+
+    // Perimeter industrial steel racks (placed neatly near outer walls)
+    if (mapData.name === "warehouse" || mapData.name === "baseline" || mapData.name === "office") {
+      addRack(mapData.x_max - 1.15, mapData.y_max - 0.75, 0);
+      addRack(mapData.x_max - 2.65, mapData.y_max - 0.75, 0);
+      addRack(mapData.x_max - 0.85, mapData.y_min + 1.4, Math.PI / 2);
+    }
+
+    // --- Spinning Overhead Exhaust Fans ---
+    const housingMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.35 });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.25 });
+    [[cx - w * 0.25, cy + h * 0.18], [cx + w * 0.25, cy - h * 0.18]].forEach(([fx, fy]) => {
+      const f = new THREE.Group();
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.045, 10, 24).rotateX(Math.PI / 2), housingMat);
+      f.add(ring);
+      const rotor = new THREE.Group();
+      for (let b = 0; b < 4; b++) {
+        const bl = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.018, 0.11), bladeMat);
+        bl.rotation.y = (b * Math.PI) / 4;
+        rotor.add(bl);
+      }
+      f.add(rotor);
+      f.position.set(fx, ch + 0.04, -fy);
+      fanGroup.add(f);
+      fanRotors.push(rotor);
+    });
+
+    // --- Explosion-Proof %LEL Perimeter LED Alarm Strip ---
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.92 });
+    ledMaterials.push(ledMat);
+    const lH = 0.065;
+    const mkStrip = (len, x, y, z, rotY = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(len, lH, 0.065), ledMat);
+      m.position.set(x, y, z);
+      m.rotation.y = rotY;
+      ledGroup.add(m);
+    };
+    mkStrip(w, cx, wh + 0.05, -mapData.y_max);
+    mkStrip(w, cx, wh + 0.05, -mapData.y_min);
+    mkStrip(h, mapData.x_min, wh + 0.05, -cy, Math.PI / 2);
+    mkStrip(h, mapData.x_max, wh + 0.05, -cy, Math.PI / 2);
+    // Floor warning perimeter line
+    const floorLedMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.35 });
+    ledMaterials.push(floorLedMat);
+    const mkFStrip = (len, x, z, rotY = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(len, 0.02, 0.05), floorLedMat);
+      m.position.set(x, 0.016, z);
+      m.rotation.y = rotY;
+      ledGroup.add(m);
+    };
+    mkFStrip(w - 0.1, cx, -mapData.y_max + 0.08);
+    mkFStrip(w - 0.1, cx, -mapData.y_min - 0.08);
+    mkFStrip(h - 0.1, mapData.x_min + 0.08, -cy, Math.PI / 2);
+    mkFStrip(h - 0.1, mapData.x_max - 0.08, -cy, Math.PI / 2);
+
+    // Concentration & Posterior Floor Overlays
     if (sliceMesh) envGroup.remove(sliceMesh);
-    const sGeo = new THREE.PlaneGeometry(w - 0.2, h - 0.2);
-    sGeo.rotateX(-Math.PI / 2);
-    sliceMesh = new THREE.Mesh(sGeo, sliceMat);
+    if (postMesh) envGroup.remove(postMesh);
+    sliceMesh = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.2, h - 0.2).rotateX(-Math.PI / 2), sliceMat);
     sliceMesh.position.set(cx, 1.2, -cy);
     envGroup.add(sliceMesh);
+
+    postMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h).rotateX(-Math.PI / 2), postMat);
+    postMesh.position.set(cx, 0.045, -cy);
+    envGroup.add(postMesh);
+    applyOverlayVisibility();
 
     controls.target.set(cx, 0.85, -cy);
   }
 
-  // === 8. Heatmap Color Ramp ===
+  function applyOverlayVisibility() {
+    if (sliceMesh) sliceMesh.visible = (overlayMode === "conc" || overlayMode === "both");
+    if (postMesh) postMesh.visible = (overlayMode === "post" || overlayMode === "both");
+  }
+
+  // === 9. Color Ramps & Canvas Textures ===
   function colorRamp(vNorm, isHeavy) {
     const t = Math.max(0, Math.min(1, vNorm));
     if (isHeavy) {
-      // Violet -> Magenta -> Amber
-      const r = Math.round(90 + 165 * Math.pow(t, 0.8));
-      const g = Math.round(50 + 150 * Math.pow(Math.max(0, t - 0.45) / 0.55, 1.3));
-      const b = Math.round(230 - 110 * Math.pow(t, 1.4));
-      return [r, g, b];
+      return [
+        Math.round(90 + 165 * Math.pow(t, 0.8)),
+        Math.round(50 + 150 * Math.pow(Math.max(0, t - 0.45) / 0.55, 1.3)),
+        Math.round(230 - 110 * Math.pow(t, 1.4)),
+      ];
     }
-    // Electric Cyan -> Sky -> Amber -> Coral
     if (t < 0.45) {
       const k = t / 0.45;
       return [Math.round(8 + 48 * k), Math.round(130 + 80 * k), Math.round(200 + 48 * k)];
     } else if (t < 0.78) {
       const k = (t - 0.45) / 0.33;
       return [Math.round(56 + 195 * k), Math.round(210 - 19 * k), Math.round(248 - 212 * k)];
-    } else {
-      const k = (t - 0.78) / 0.22;
-      return [251, Math.round(191 - 78 * k), Math.round(36 + 97 * k)];
     }
+    const k = (t - 0.78) / 0.22;
+    return [251, Math.round(191 - 78 * k), Math.round(36 + 97 * k)];
   }
 
   function updateSliceTexture(slice, isHeavy) {
@@ -495,66 +740,93 @@
     if (sliceCanvas.width !== res) { sliceCanvas.width = res; sliceCanvas.height = res; }
     const img = sliceCtx.createImageData(res, res);
     for (let ry = 0; ry < res; ry++) {
-      // Flip Y so canvas top maps to y_max
       const srcRow = res - 1 - ry;
       for (let cx = 0; cx < res; cx++) {
         const val = slice.values[srcRow * res + cx] || 0;
         const norm = Math.min(1, Math.log1p(val * 0.45) / Math.log1p(35));
         const [r, g, b] = colorRamp(norm, isHeavy);
         const idx = (ry * res + cx) * 4;
-        img.data[idx] = r;
-        img.data[idx + 1] = g;
-        img.data[idx + 2] = b;
-        img.data[idx + 3] = Math.round(Math.min(230, norm * 230));
+        img.data[idx] = r; img.data[idx + 1] = g; img.data[idx + 2] = b;
+        img.data[idx + 3] = Math.round(Math.min(220, norm * 220));
       }
     }
     sliceCtx.putImageData(img, 0, 0);
     sliceTex.needsUpdate = true;
-    if (sliceMesh) sliceMesh.position.y = Math.max(0.03, slice.z);
+    if (sliceMesh) sliceMesh.position.y = Math.max(0.035, slice.z);
   }
 
-  // === 9. Waveform Chart ===
+  function updatePosteriorTexture(belief) {
+    if (!belief || !belief.grid || !belief.grid.length) return;
+    const res = belief.grid_res;
+    if (postCanvas.width !== res) { postCanvas.width = res; postCanvas.height = res; }
+    const img = postCtx.createImageData(res, res);
+    for (let ry = 0; ry < res; ry++) {
+      // belief.grid row 0 = y_min; flip vertically for canvas top = y_max
+      const srcRow = res - 1 - ry;
+      for (let cx = 0; cx < res; cx++) {
+        const t = Math.max(0, Math.min(1, belief.grid[srcRow * res + cx] || 0));
+        // Emerald -> Lime -> Gold posterior belief heatmap
+        const r = Math.round(16 + 235 * Math.pow(t, 0.9));
+        const g = Math.round(160 + 60 * t - 35 * Math.pow(t, 2));
+        const b = Math.round(120 * (1 - t));
+        const idx = (ry * res + cx) * 4;
+        img.data[idx] = r; img.data[idx + 1] = g; img.data[idx + 2] = b;
+        img.data[idx + 3] = Math.round(Math.min(215, Math.pow(t, 0.7) * 215));
+      }
+    }
+    postCtx.putImageData(img, 0, 0);
+    postTex.needsUpdate = true;
+  }
+
+  // === 10. Dual Waveform Charts ===
   const waveCanvas = document.getElementById("wave-canvas");
   const wctx = waveCanvas.getContext("2d");
-  function drawWaveforms(hist) {
-    const W = waveCanvas.width, H = waveCanvas.height;
-    wctx.clearRect(0, 0, W, H);
-    if (!hist || !hist.t || hist.t.length < 2) return;
-    const allMax = Math.max(15, ...hist.high, ...hist.low, ...hist.raw_high, ...hist.raw_low);
-    // Grid lines
-    wctx.strokeStyle = "rgba(148,163,184,0.14)";
-    wctx.lineWidth = 1;
-    for (let i = 1; i <= 3; i++) {
-      const y = H - (i / 4) * (H - 18) - 8;
-      wctx.beginPath(); wctx.moveTo(0, y); wctx.lineTo(W, y); wctx.stroke();
-    }
-    const drawSeries = (arr, color, dashed, lw) => {
-      wctx.save();
-      wctx.strokeStyle = color;
-      wctx.lineWidth = lw;
-      if (dashed) wctx.setLineDash([5, 5]);
-      wctx.beginPath();
-      for (let i = 0; i < arr.length; i++) {
-        const x = (i / Math.max(1, arr.length - 1)) * (W - 6) + 3;
-        const y = H - 8 - (arr[i] / allMax) * (H - 22);
-        if (i === 0) wctx.moveTo(x, y); else wctx.lineTo(x, y);
-      }
-      wctx.stroke();
-      wctx.restore();
-    };
-    drawSeries(hist.raw_high, "rgba(251,191,36,0.55)", true, 1.8);
-    drawSeries(hist.raw_low, "rgba(251,191,36,0.3)", true, 1.3);
-    drawSeries(hist.low, "#a78bfa", false, 2.4);
-    drawSeries(hist.high, "#38bdf8", false, 2.8);
+  const entCanvas = document.getElementById("ent-canvas");
+  const ectx = entCanvas.getContext("2d");
 
-    wctx.fillStyle = "rgba(226,232,240,0.65)";
-    wctx.font = "18px Inter, monospace";
-    wctx.fillText(allMax.toFixed(0) + " ppm", 8, 20);
+  function drawSeriesOn(ctx, W, H, arr, maxV, color, dashed, lw) {
+    if (!arr || arr.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = lw;
+    if (dashed) ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    for (let i = 0; i < arr.length; i++) {
+      const x = (i / Math.max(1, arr.length - 1)) * (W - 6) + 3;
+      const y = H - 7 - (Math.min(maxV, arr[i]) / Math.max(1e-3, maxV)) * (H - 18);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
-  // === 10. UI & WebSocket Sync ===
-  let ws = null;
-  let lastState = null;
+  function drawWaveforms(hist, maxEnt) {
+    const W = waveCanvas.width, H = waveCanvas.height;
+    wctx.clearRect(0, 0, W, H);
+    if (hist && hist.t && hist.t.length >= 2) {
+      const allMax = Math.max(15, ...hist.high, ...hist.low, ...hist.raw_high, ...hist.raw_low);
+      drawSeriesOn(wctx, W, H, hist.raw_high, allMax, "rgba(251,191,36,0.52)", true, 1.7);
+      drawSeriesOn(wctx, W, H, hist.raw_low, allMax, "rgba(251,191,36,0.28)", true, 1.2);
+      drawSeriesOn(wctx, W, H, hist.low, allMax, "#a78bfa", false, 2.3);
+      drawSeriesOn(wctx, W, H, hist.high, allMax, "#38bdf8", false, 2.7);
+      wctx.fillStyle = "rgba(226,232,240,0.68)";
+      wctx.font = "16px Inter, monospace";
+      wctx.fillText(allMax.toFixed(0) + " ppm", 7, 18);
+    }
+    const EW = entCanvas.width, EH = entCanvas.height;
+    ectx.clearRect(0, 0, EW, EH);
+    if (hist && hist.entropy && hist.entropy.length >= 2) {
+      drawSeriesOn(ectx, EW, EH, hist.entropy, Math.max(6, maxEnt || 10), "#34d399", false, 2.4);
+      drawSeriesOn(ectx, EW, EH, hist.lel, 60, "#fb7185", false, 2.1);
+      ectx.fillStyle = "rgba(52,211,153,0.75)";
+      ectx.font = "14px Inter, monospace";
+      ectx.fillText("H=" + hist.entropy[hist.entropy.length - 1].toFixed(1) + "b", 7, 15);
+    }
+  }
+
+  // === 11. UI & WebSocket Control ===
+  let ws = null, lastState = null, currentSafetyLevel = "NORMAL";
+  const send = (cmd) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(cmd)); };
+  const connPill = document.getElementById("conn-pill");
   const selScene = document.getElementById("sel-scene");
   const selGas = document.getElementById("sel-gas");
   const selSensor = document.getElementById("sel-sensor");
@@ -562,13 +834,17 @@
   const rngWs = document.getElementById("rng-ws");
   const rngWd = document.getElementById("rng-wd");
   const rngSz = document.getElementById("rng-sz");
+  const rngLeak = document.getElementById("rng-leak");
   const btnPause = document.getElementById("btn-pause");
   const btnH2 = document.getElementById("btn-h2");
   const btnEth = document.getElementById("btn-eth");
-  const connBadge = document.getElementById("conn-badge");
 
-  function send(cmd) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(cmd));
+  function updateGasButtons(gt) {
+    btnH2.className = "btn-pill" + (gt === "H2" ? " active" : "");
+    btnEth.className = "btn-pill" + (gt === "ETHANOL" ? " active-eth" : "");
+    document.getElementById("cbar-grad").style.background = (gt === "ETHANOL" || gt === "C3H8")
+      ? "linear-gradient(90deg, rgba(139,92,246,0.12), #7c3aed, #a78bfa, #e879f9, #fbbf24)"
+      : "linear-gradient(90deg, rgba(14,165,233,0.12), #06b6d4, #38bdf8, #fbbf24, #fb7185)";
   }
 
   function populateMeta(meta) {
@@ -592,18 +868,10 @@
     document.getElementById("lbl-wd").textContent = Math.round(meta.current.wind_direction_deg) + "°";
     rngSz.value = meta.current.slice_z;
     document.getElementById("lbl-sz").textContent = Number(meta.current.slice_z).toFixed(2) + " m";
-    btnPause.textContent = meta.current.paused ? "▶ 继续" : "⏸ 暂停";
+    rngLeak.value = meta.current.leak_scale || 1.0;
+    document.getElementById("lbl-leak").textContent = Number(meta.current.leak_scale || 1.0).toFixed(2) + "×";
     updateGasButtons(meta.current.gas_type);
     buildMap(meta.map);
-  }
-
-  function updateGasButtons(gt) {
-    btnH2.className = "btn-gas" + (gt === "H2" ? " active" : "");
-    btnEth.className = "btn-gas" + (gt === "ETHANOL" ? " active-eth" : "");
-    const bar = document.getElementById("cbar-grad");
-    bar.style.background = gt === "ETHANOL" || gt === "C3H8"
-      ? "linear-gradient(90deg, rgba(139,92,246,0.12), #7c3aed, #a78bfa, #e879f9, #fbbf24)"
-      : "linear-gradient(90deg, rgba(14,165,233,0.12), #06b6d4, #38bdf8, #fbbf24, #fb7185)";
   }
 
   selScene.onchange = () => send({ cmd: "set_scene", scene: selScene.value });
@@ -612,6 +880,10 @@
   btnEth.onclick = () => { selGas.value = "ETHANOL"; updateGasButtons("ETHANOL"); send({ cmd: "set_gas", gas_type: "ETHANOL" }); };
   selSensor.onchange = () => send({ cmd: "set_sensor", sensor_profile: selSensor.value });
   selWindMode.onchange = () => send({ cmd: "set_wind", mode: selWindMode.value });
+  rngLeak.oninput = () => {
+    document.getElementById("lbl-leak").textContent = Number(rngLeak.value).toFixed(2) + "×";
+    send({ cmd: "set_leak_scale", scale: Number(rngLeak.value) });
+  };
   rngWs.oninput = () => {
     document.getElementById("lbl-ws").textContent = Number(rngWs.value).toFixed(2) + " m/s";
     send({ cmd: "set_wind", speed: Number(rngWs.value) });
@@ -632,7 +904,23 @@
   };
   document.getElementById("btn-reset").onclick = () => send({ cmd: "reset" });
 
-  // Shift+Click on floor to relocate leak source live
+  // Overlay mode toggles
+  document.querySelectorAll("button[data-ov]").forEach(btn => {
+    btn.onclick = () => {
+      overlayMode = btn.dataset.ov;
+      document.querySelectorAll("button[data-ov]").forEach(b => b.classList.remove("active", "active-gold"));
+      btn.classList.add(overlayMode === "post" ? "active-gold" : "active");
+      applyOverlayVisibility();
+    };
+  });
+
+  // Layer checkboxes
+  document.getElementById("chk-pf").onchange = (e) => { pfCloud.visible = e.target.checked; estGroup.visible = e.target.checked; };
+  document.getElementById("chk-props").onchange = (e) => { propsGroup.visible = e.target.checked; tankSkid.visible = e.target.checked; };
+  document.getElementById("chk-fans").onchange = (e) => { fanGroup.visible = e.target.checked; };
+  document.getElementById("chk-led").onchange = (e) => { ledGroup.visible = e.target.checked; };
+
+  // Shift+Click floor to relocate leak source tank skid & valve
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   renderer.domElement.addEventListener("pointerdown", (ev) => {
@@ -641,26 +929,22 @@
     pointer.y = -(ev.clientY / window.innerHeight) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObject(floorPlane);
-    if (hits.length > 0) {
-      const p = hits[0].point;
-      send({ cmd: "set_source", x: p.x, y: -p.z });
-    }
+    if (hits.length > 0) send({ cmd: "set_source", x: hits[0].point.x, y: -hits[0].point.z });
   });
 
-  // Camera presets
   document.querySelectorAll("#cam-bar button[data-cam]").forEach(btn => {
     btn.onclick = () => {
       if (!currentMap) return;
       const cx = 0.5 * (currentMap.x_min + currentMap.x_max);
       const cy = 0.5 * (currentMap.y_min + currentMap.y_max);
       const mode = btn.dataset.cam;
-      if (mode === "iso") { camera.position.set(cx + 8.8, 7.6, -cy + 9.2); controls.target.set(cx, 0.85, -cy); }
-      if (mode === "top") { camera.position.set(cx, 15.5, -cy + 0.01); controls.target.set(cx, 0.5, -cy); }
-      if (mode === "ceiling") { camera.position.set(cx + 9.5, 2.5, -cy + 4.5); controls.target.set(cx, 1.8, -cy); }
-      if (mode === "source" && lastState) {
+      if (mode === "iso") { camera.position.set(cx + 9.4, 7.8, -cy + 9.8); controls.target.set(cx, 0.85, -cy); }
+      if (mode === "top") { camera.position.set(cx, 16.0, -cy + 0.01); controls.target.set(cx, 0.4, -cy); }
+      if (mode === "ceiling") { camera.position.set(cx + 9.8, 2.5, -cy + 4.4); controls.target.set(cx, 1.9, -cy); }
+      if (mode === "tank" && lastState) {
         const [sx, sy, sz] = lastState.source;
-        camera.position.set(sx + 3.2, sz + 2.4, -sy + 3.4);
-        controls.target.set(sx, sz + 0.4, -sy);
+        camera.position.set(sx + 2.8, sz + 1.8, -sy + 3.0);
+        controls.target.set(sx - 0.15, sz + 0.2, -sy);
       }
     };
   });
@@ -676,18 +960,39 @@
     document.getElementById("k-z").textContent = s.stats.mean_z.toFixed(2) + " m";
     document.getElementById("k-high").textContent = s.robot.reading_high.toFixed(1) + " ppm";
     document.getElementById("k-low").textContent = s.robot.reading_low.toFixed(1) + " ppm";
-    document.getElementById("k-delta").textContent = (s.robot.delta_z >= 0 ? "+" : "") + s.robot.delta_z.toFixed(1);
     document.getElementById("k-wind").textContent = `${s.wind.speed.toFixed(2)}m/s · ${Math.round(s.wind.dir_deg)}°`;
     document.getElementById("gust-flag").innerHTML = s.wind.gusting ? '<span class="gust-badge">⚡ 阵风</span>' : "";
-    document.getElementById("status-dot").style.background = s.gas.color;
 
-    // Leak source beacon
+    if (s.belief) {
+      document.getElementById("k-err").textContent = (s.belief.estimate.err ?? 0).toFixed(2) + " m";
+      document.getElementById("k-ent").textContent = s.belief.entropy_bits.toFixed(2) + " b";
+    }
+
+    // %LEL Safety Level + LED strip + vignette
+    if (s.safety) {
+      currentSafetyLevel = s.safety.level;
+      const lbl = document.getElementById("safe-label");
+      lbl.textContent = (currentSafetyLevel === "CRITICAL" ? "🚨 " : currentSafetyLevel === "WARNING" ? "⚠ " : "🛡 ") + s.safety.label;
+      lbl.className = "safe-badge safe-" + currentSafetyLevel;
+      document.getElementById("safe-pct").textContent = s.safety.lel_pct.toFixed(1) + "% LEL";
+      const fill = document.getElementById("lel-fill");
+      fill.style.width = Math.min(100, (s.safety.lel_pct / 50) * 100) + "%";
+      fill.style.background = currentSafetyLevel === "CRITICAL"
+        ? "linear-gradient(90deg,#f97316,#f43f5e)"
+        : currentSafetyLevel === "WARNING"
+          ? "linear-gradient(90deg,#eab308,#f59e0b)"
+          : "linear-gradient(90deg,#10b981,#34d399)";
+      const vig = document.getElementById("alarm-vignette");
+      vig.className = currentSafetyLevel === "CRITICAL" ? "critical" : currentSafetyLevel === "WARNING" ? "warn" : "";
+    }
+
+    // Move Hydrogen Tank Skid & glowing leak flange to current source
     const [sx, sy, sz] = s.source;
-    srcGroup.position.set(sx, sz, -sy);
-    srcStem.scale.y = Math.max(0.1, sz);
-    srcStem.position.y = -sz * 0.5;
+    tankSkid.position.set(sx, 0, -sy);
+    srcCore.position.set(sx, sz, -sy);
+    srcRing.position.set(sx, sz, -sy);
 
-    // Filaments (volumetric additive sprites)
+    // Gas filament sprites
     const fils = s.filaments;
     for (let i = 0; i < MAX_SPRITES; i++) {
       const sp = sprites[i];
@@ -700,17 +1005,38 @@
         const [r, g, b] = colorRamp(Math.min(1, alpha * 0.9 + (isHeavy ? 0.1 : fz / 3.0 * 0.4)), isHeavy);
         sp.material.color.setRGB(r / 255, g / 255, b / 255);
         sp.material.opacity = Math.max(0.05, alpha * 0.34);
-      } else {
-        sp.visible = false;
-      }
+      } else sp.visible = false;
     }
 
-    // Slice heatmap
+    // 3D Particle Filter Cloud (emerald -> gold by weight!)
+    if (s.belief) {
+      const pts = s.belief.particles;
+      for (let i = 0; i < pts.length && i < MAX_PF; i++) {
+        const [px, py, wn] = pts[i];
+        pfPos[i * 3] = px;
+        pfPos[i * 3 + 1] = 0.22 + wn * 0.85;
+        pfPos[i * 3 + 2] = -py;
+        // Low weight emerald teal -> high weight bright gold
+        pfCol[i * 3] = 0.15 + 0.85 * wn;
+        pfCol[i * 3 + 1] = 0.85 + 0.10 * wn;
+        pfCol[i * 3 + 2] = 0.55 * (1 - wn);
+      }
+      pfGeo.setDrawRange(0, Math.min(pts.length, MAX_PF));
+      pfGeo.attributes.position.needsUpdate = true;
+      pfGeo.attributes.color.needsUpdate = true;
+
+      // Update posterior lock-on reticle & uncertainty ellipse
+      estGroup.position.set(s.belief.estimate.x, 0.06, -s.belief.estimate.y);
+      const rad = Math.max(0.35, Math.min(4.0, s.belief.estimate.std));
+      estRing.scale.set(rad, 1, rad);
+      updatePosteriorTexture(s.belief);
+    }
+
     if (s.slice && s.slice.values && s.slice.values.length) {
       updateSliceTexture(s.slice, isHeavy);
     }
 
-    // Robot pose & sensor glow beads
+    // Robot pose + glow beads
     robotGroup.position.set(s.robot.x, 0, -s.robot.y);
     robotGroup.rotation.y = s.robot.yaw;
     const hGlow = Math.min(1, s.robot.reading_high / 20);
@@ -718,46 +1044,34 @@
     beadHighMat.color.setRGB(0.22 + 0.78 * hGlow, 0.74 - 0.3 * hGlow, 0.97 - 0.5 * hGlow);
     beadLowMat.color.setRGB(0.65 + 0.35 * lGlow, 0.55 - 0.2 * lGlow, 0.98 - 0.4 * lGlow);
 
-    // Trajectory ribbon
     const tr = s.robot.trail;
     for (let i = 0; i < tr.length && i < 160; i++) {
-      trailPos[i * 3] = tr[i][0];
-      trailPos[i * 3 + 1] = 0.04;
-      trailPos[i * 3 + 2] = -tr[i][1];
+      trailPos[i * 3] = tr[i][0]; trailPos[i * 3 + 1] = 0.04; trailPos[i * 3 + 2] = -tr[i][1];
     }
     trailGeo.setDrawRange(0, tr.length);
     trailGeo.attributes.position.needsUpdate = true;
 
-    // Wind arrows
     if (currentMap) {
       const wn = Math.hypot(s.wind.vx, s.wind.vy);
       const dir = wn > 0.01 ? new THREE.Vector3(s.wind.vx / wn, 0, -s.wind.vy / wn) : new THREE.Vector3(1, 0, 0);
       const len = Math.max(0.35, Math.min(1.25, s.wind.speed * 1.1));
-      const w = currentMap.x_max - currentMap.x_min;
-      const h = currentMap.y_max - currentMap.y_min;
+      const w = currentMap.x_max - currentMap.x_min, h = currentMap.y_max - currentMap.y_min;
       windArrows.forEach(a => {
-        a.phase = (a.phase + 0.008 + s.wind.speed * 0.012) % 1;
-        const ax = currentMap.x_min + 0.8 + a.row * (w - 1.6);
-        const ay = currentMap.y_min + 0.8 + a.col * (h - 1.6);
-        a.helper.position.set(ax, isHeavy ? 0.55 : 2.15, -ay);
+        a.helper.position.set(currentMap.x_min + 0.9 + a.row * (w - 1.8), isHeavy ? 0.55 : 2.15, -(currentMap.y_min + 0.9 + a.col * (h - 1.8)));
         a.helper.setDirection(dir);
-        a.helper.setLength(len, 0.16, 0.08);
+        a.helper.setLength(len, 0.15, 0.08);
         a.helper.setColor(s.wind.gusting ? 0xfbbf24 : (isHeavy ? 0xa78bfa : 0x38bdf8));
       });
     }
 
-    drawWaveforms(s.history);
+    drawWaveforms(s.history, s.belief ? s.belief.max_entropy_bits : 10);
   }
 
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws/plume3d`);
-    ws.onopen = () => { connBadge.textContent = "● 实时物理引擎已连接"; connBadge.className = "hud card ok"; };
-    ws.onclose = () => {
-      connBadge.textContent = "○ 连接断开，重连中...";
-      connBadge.className = "hud card err";
-      setTimeout(connect, 1500);
-    };
+    ws.onopen = () => { connPill.textContent = "● 实时连接"; connPill.className = ""; };
+    ws.onclose = () => { connPill.textContent = "○ 重连中..."; connPill.className = "err"; setTimeout(connect, 1500); };
     ws.onmessage = (ev) => {
       const pkg = JSON.parse(ev.data);
       if (pkg.type === "init") populateMeta(pkg.meta);
@@ -766,15 +1080,36 @@
   }
   connect();
 
-  // Render loop
+  // Animate beacons, exhaust fans, %LEL perimeter LED strips, and LiDAR
   const clock = new THREE.Clock();
   function animate() {
     requestAnimationFrame(animate);
     const t = clock.getElapsedTime();
-    const s = 1 + 0.28 * Math.sin(t * 4.2);
+    const s = 1 + 0.28 * Math.sin(t * 4.5);
     srcRing.scale.set(s, s, s);
-    srcRingMat.opacity = 0.45 + 0.35 * Math.cos(t * 4.2);
-    lidar.rotation.y = t * 6.0;
+    srcRingMat.opacity = 0.45 + 0.35 * Math.cos(t * 4.5);
+    lidar.rotation.y = t * 6.5;
+    estHead.rotation.y = t * 2.2;
+    fanRotors.forEach((r, i) => { r.rotation.y = t * (i % 2 === 0 ? 4.2 : -3.8); });
+
+    // Explosion-proof %LEL LED strip & robot beacon color/strobe
+    let colHex = 0x10b981, intensity = 0.75;
+    if (currentSafetyLevel === "WARNING") {
+      colHex = 0xf59e0b;
+      intensity = 0.55 + 0.45 * Math.sin(t * 4.0);
+    } else if (currentSafetyLevel === "CRITICAL") {
+      colHex = (Math.sin(t * 14.0) > 0) ? 0xf43f5e : 0xf97316;
+      intensity = 0.4 + 0.6 * Math.abs(Math.sin(t * 10.0));
+    }
+    ledMaterials.forEach((m, idx) => {
+      m.color.setHex(colHex);
+      m.opacity = idx === 0 ? (0.45 + 0.5 * intensity) : (0.18 + 0.3 * intensity);
+    });
+    beaconMat.color.setHex(colHex);
+    stripMat.color.setHex(currentSafetyLevel === "CRITICAL" ? colHex : 0x38bdf8);
+    alarmLight.color.setHex(colHex);
+    alarmLight.intensity = 0.5 + 1.1 * intensity;
+
     controls.update();
     renderer.render(scene, camera);
   }

@@ -1,20 +1,23 @@
 """FastAPI routes and WebSocket stream for the live 3D Filament Plume Studio.
 
-Runs the real NumPy FilamentEngine from h2track_gas_sim server-side and streams
-3D filament states, wall-occluded dual-height sensor readings, OU wind vectors,
-and heatmap slices to the Three.js WebGL console at /plume3d.
+Runs the real NumPy FilamentEngine (h2track_gas_sim) and obstacle-aware
+BeliefParticleFilter (h2track_tracking) server-side with ZERO inverse crime:
+the belief filter only receives robot pose, noisy dual-height sensor readings,
+wind vector, and the occupancy grid map.
 """
 
 import asyncio
 import json
 import logging
+import math
+from pathlib import Path
+from typing import Any
+
 try:
     from fastapi import WebSocket, WebSocketDisconnect
 except ImportError:  # pragma: no cover
     WebSocket = object  # type: ignore[misc,assignment]
     WebSocketDisconnect = Exception  # type: ignore[misc,assignment]
-from pathlib import Path
-from typing import Any
 
 from .paths import get_workspace_root
 
@@ -37,7 +40,7 @@ def _find_scenes_dir() -> Path | None:
 
 
 class PlumeStudioSession:
-    """Owns a live FilamentEngine instance for the 3D WebGL Studio."""
+    """Owns a live FilamentEngine + geodesic BeliefParticleFilter session."""
 
     def __init__(self) -> None:
         from h2track_gas_sim.filament_engine import (
@@ -47,12 +50,15 @@ class PlumeStudioSession:
             OUWindConfig,
             load_scene_map,
         )
+        from h2track_tracking.belief_filter import BeliefConfig, BeliefParticleFilter
 
         self._load_scene_map = load_scene_map
         self._OccupancyGridMap = OccupancyGridMap
         self._FilamentConfig = FilamentConfig
         self._FilamentEngine = FilamentEngine
         self._OUWindConfig = OUWindConfig
+        self._BeliefConfig = BeliefConfig
+        self._BeliefParticleFilter = BeliefParticleFilter
 
         self.scene_name = "baseline"
         self.gas_type = "H2"
@@ -61,10 +67,15 @@ class PlumeStudioSession:
         self.wind_speed = 0.55
         self.wind_direction_deg = -12.0
         self.slice_z = 1.20
+        self.leak_scale = 1.0
         self.paused = False
+        self._tick_count = 0
 
         self.engine = self._build_engine(self.scene_name)
+        self.belief = self._build_belief(self.engine.map)
         self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
+        self._lel_history: list[float] = []
+        self._entropy_history: list[float] = []
 
     def _build_engine(self, scene_name: str) -> Any:
         scenes_dir = _find_scenes_dir()
@@ -77,15 +88,12 @@ class PlumeStudioSession:
         gf = meta.get("gas_field", {}) if isinstance(meta, dict) else {}
         sx = float(src.get("x", gmap.x_min + 1.5))
         sy = float(src.get("y", gmap.y_max - 1.8))
-
-        # Scene-appropriate default source height & wind
         sz = 0.65 if self.gas_type in ("H2", "CH4", "CO") else 0.35
+
         default_dir = self.wind_direction_deg
         if scene_name == "warehouse":
             default_dir = -140.0
         elif gf.get("wind_x") is not None or gf.get("wind_y") is not None:
-            import math
-
             wx = float(gf.get("wind_x", 0.4))
             wy = float(gf.get("wind_y", 0.0))
             if math.hypot(wx, wy) > 1e-4:
@@ -100,6 +108,7 @@ class PlumeStudioSession:
                 source_z=sz,
                 gas_type=self.gas_type,
                 sensor_profile=self.sensor_profile,
+                filament_mass=52.0 * self.leak_scale,
                 enable_demo_robot=True,
                 seed=42,
             ),
@@ -112,15 +121,44 @@ class PlumeStudioSession:
         engine.warmup(duration_sec=11.0, dt=0.1)
         return engine
 
+    def _build_belief(self, gmap: Any) -> Any:
+        return self._BeliefParticleFilter(
+            gmap.occupied,
+            gmap.x_min,
+            gmap.x_max,
+            gmap.y_min,
+            gmap.y_max,
+            self._BeliefConfig(n_particles=320, grid_res=24, seed=2026),
+        )
+
+    def _compute_safety(self, reading_ppm: float, lel_ppm: float) -> dict[str, Any]:
+        # Scale demo ppm readings onto intuitive workshop %LEL scale so safety strip
+        # visually reflects NORMAL (<10%) -> WARNING (10–25%) -> CRITICAL (>=25%).
+        # Real sensor ppm is still reported verbatim alongside %LEL.
+        scaled_ppm = reading_ppm * 100.0  # 100 ppm sim ~ 10,000 ppm (25% H2 LEL) workshop alarm demo
+        lel_pct = max(0.0, min(100.0, (scaled_ppm / max(lel_ppm, 1.0)) * 100.0))
+        if lel_pct >= 25.0:
+            level = "CRITICAL"
+            label = "危险告警 · ≥25% LEL"
+        elif lel_pct >= 10.0:
+            level = "WARNING"
+            label = "注意预警 · ≥10% LEL"
+        else:
+            level = "NORMAL"
+            label = "安全巡检 · NORMAL"
+        return {
+            "lel_pct": round(lel_pct, 1),
+            "level": level,
+            "label": label,
+            "peak_ppm": round(reading_ppm, 2),
+        }
+
     def meta(self) -> dict[str, Any]:
         from h2track_gas_sim.filament_engine import SENSOR_PROFILES
         from h2track_gas_sim.gas_types import GAS_PROPERTIES
 
         scenes_dir = _find_scenes_dir()
-        scenes = []
-        for s in _AVAILABLE_SCENES:
-            if scenes_dir is None or (scenes_dir / s).is_dir():
-                scenes.append(s)
+        scenes = [s for s in _AVAILABLE_SCENES if scenes_dir is None or (scenes_dir / s).is_dir()]
         gases = [
             {
                 "key": gt.value,
@@ -158,13 +196,13 @@ class PlumeStudioSession:
                 "wind_speed": self.wind_speed,
                 "wind_direction_deg": self.wind_direction_deg,
                 "slice_z": self.slice_z,
+                "leak_scale": self.leak_scale,
                 "paused": self.paused,
             },
             "map": self.wall_payload,
         }
 
     def apply_command(self, msg: dict[str, Any]) -> bool:
-        """Apply control message; returns True if map walls changed."""
         cmd = str(msg.get("cmd", "")).strip()
         map_changed = False
         if cmd == "set_scene":
@@ -172,18 +210,26 @@ class PlumeStudioSession:
             if scene in _AVAILABLE_SCENES and scene != self.scene_name:
                 self.scene_name = scene
                 self.engine = self._build_engine(scene)
+                self.belief = self._build_belief(self.engine.map)
                 self.wall_payload = self.engine.map.to_compact_wall_boxes(target_grid=84)
+                self._lel_history.clear()
+                self._entropy_history.clear()
                 map_changed = True
         elif cmd == "set_gas":
             self.gas_type = str(msg.get("gas_type", self.gas_type))
             self.engine.set_gas_type(self.gas_type)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
+            self.belief.reset()
+            self._entropy_history.clear()
             self.slice_z = 1.20 if self.engine.gas_props.buoyancy_velocity >= 0 else 0.30
         elif cmd == "set_sensor":
             key = str(msg.get("sensor_profile", self.sensor_profile))
             self.sensor_profile = key
             self.engine.set_sensor_profile(key)
+        elif cmd == "set_leak_scale":
+            self.leak_scale = max(0.3, min(5.0, float(msg.get("scale", self.leak_scale))))
+            self.engine.config.filament_mass = 52.0 * self.leak_scale
         elif cmd == "set_wind":
             mode = msg.get("mode")
             speed = msg.get("speed")
@@ -207,17 +253,46 @@ class PlumeStudioSession:
             self.engine.set_source(x, y)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=4.0, dt=0.1)
+            self.belief.reset()
+            self._entropy_history.clear()
         elif cmd == "set_paused":
             self.paused = bool(msg.get("paused", False))
         elif cmd == "reset":
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
+            self.belief.reset()
+            self._lel_history.clear()
+            self._entropy_history.clear()
         return map_changed
 
     def tick(self, dt: float = 0.08, *, include_slice: bool = True) -> dict[str, Any]:
         if not self.paused:
             self.engine.step(dt)
-        return self.engine.snapshot(slice_height=self.slice_z, include_slice=include_slice)
+            self._tick_count += 1
+            # Update Bayesian belief filter at ~3 Hz (matches RK3566 compute budget)
+            if self._tick_count % 3 == 0:
+                wx, wy = self.engine.wind.vector
+                obs = max(self.engine.sensor_low.reading, self.engine.sensor_high.reading)
+                self.belief.update(self.engine.robot_x, self.engine.robot_y, obs, wx, wy)
+
+        snap = self.engine.snapshot(slice_height=self.slice_z, include_slice=include_slice)
+        peak_ppm = max(self.engine.sensor_low.reading, self.engine.sensor_high.reading)
+        safety = self._compute_safety(peak_ppm, self.engine.gas_props.lel_ppm)
+        belief_snap = self.belief.snapshot(true_source=(self.engine.config.source_x, self.engine.config.source_y))
+
+        if not self.paused:
+            self._entropy_history.append(belief_snap["entropy_bits"])
+            self._lel_history.append(safety["lel_pct"])
+            if len(self._entropy_history) > 120:
+                self._entropy_history = self._entropy_history[-120:]
+                self._lel_history = self._lel_history[-120:]
+
+        snap["safety"] = safety
+        snap["belief"] = belief_snap
+        snap["history"]["entropy"] = self._entropy_history
+        snap["history"]["lel"] = self._lel_history
+        snap["leak_scale"] = round(self.leak_scale, 2)
+        return snap
 
 
 def _resolve_static_dir() -> Path | None:
@@ -276,7 +351,6 @@ def register_plume3d_routes(app: Any) -> None:
             await websocket.send_text(json.dumps({"type": "init", "meta": session.meta()}))
             frame = 0
             while True:
-                # Drain any pending client commands without blocking the render stream
                 try:
                     raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.065)
                     msg = json.loads(raw)
