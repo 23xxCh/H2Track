@@ -66,3 +66,29 @@ def test_bfs_waypoint_routes_around_dividing_wall() -> None:
     # Robot at (-1.5, -2.0), goal at (1.5, -2.0) across the wall; first step must head NORTH (+y) toward gap!
     wx, wy = compute_next_waypoint(pf, -1.5, -2.0, 1.5, -2.0)
     assert wy > -2.0, f"Expected BFS detour northward around wall, got ({wx:.2f}, {wy:.2f})"
+
+
+def test_thin_wall_blocked_in_geodesic_grid() -> None:
+    # A 1-pixel vertical wall inside a 200x200 fine grid must NOT be erased by coarse downsampling.
+    occ = np.zeros((200, 200), dtype=bool)
+    occ[40:180, 99:101] = True
+    pf = BeliefParticleFilter(occ, -5.0, 5.0, -5.0, 5.0, BeliefConfig(n_particles=120, seed=3))
+    r_mid, c_mid = pf.geo.world_to_cell(0.0, 0.0)
+    assert pf.geo.blocked[r_mid, c_mid], "Thin wall must remain blocked in coarse GeodesicGrid"
+
+
+def test_global_sweep_patrols_clean_air_and_honest_mode() -> None:
+    occ = np.zeros((40, 40), dtype=bool)
+    occ[:1, :] = occ[-1:, :] = occ[:, :1] = occ[:, -1:] = True
+    pf = BeliefParticleFilter(occ, -5.0, 5.0, -5.0, 5.0, BeliefConfig(n_particles=200, seed=4))
+    planner = SourceSearchPlanner(pf, PlannerConfig(strategy="entrotaxis"))
+    dec = planner.decide(0.0, 0.0, 0.8, 0.0, 0.5, lel_pct=0.1)
+    assert dec.mode == "PATROL"
+    assert math.hypot(dec.target_x, dec.target_y) >= 1.2
+
+
+def test_lag_compensator_suppresses_low_ppm_noise_spike() -> None:
+    comp = SensorLagCompensator(LagCompensatorConfig(tau_rise=2.0, tau_fall=5.0, gain=0.85))
+    comp.update(0.4, 0.08)
+    out = comp.update(1.9, 0.08)
+    assert out < 6.0, f"Low-ppm noise spike blew up to {out:.2f} ppm"

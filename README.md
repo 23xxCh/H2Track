@@ -108,7 +108,7 @@ If any step fails, do not start the formal demo.
 
 ---
 
-## Benchmark Results (M3 — 312 Trials)
+## Benchmark Results (M3 — 312 Trials, Post Loop-Fix)
 
 Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures, and engineering analysis: **[`docs/benchmark/RESULTS.md`](./docs/benchmark/RESULTS.md)**.
 
@@ -116,13 +116,14 @@ Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures
 
 | Highlight | Measured Result |
 |---|---|
-| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **68.8%** success, **1.36 m** error, **23.8 s**, **7.4 m** path (**3.1x shorter** than `surge_cast`) |
-| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **25.0%** vs `surge_cast` 6.2% / `pf_map` 0.0% (baselines trap behind racks) |
-| **Turbulent Wind (`Suite B`, n=24)** | `entrotaxis` **75.0%** (**24.8 s**, **5.6 m** path) vs `surge_cast` 62.5% (18.8 m) / `pf_map` 25.0% |
-| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **66.7% -> 75.0%**, time **27.1 s -> 19.7 s (-27.3%)**, path **13.2 m -> 8.2 m (-37.9%)** |
-| **Geodesic Planning Latency** | Flat adjacency Dijkstra cut `baseline` query **58.79 ms -> 0.49 ms (120x)**; all suites **2.46-11.43 ms/step** |
+| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **93.8%** success, **1.26 m** error, **16.2 s** (vs `surge_cast` 75.0%, 26.4 s) |
+| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **62.5%** (**2.04 m**, **3.10 ms**) vs `surge_cast` 25.0% / `pf_map` 0.0% |
+| **Walled Lab (`baseline`, n=48)** | `entrotaxis` **62.5%** (up from 25.0%, error halved **3.15 m -> 1.60 m**); `surge_cast` **87.5%** |
+| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **100.0%** success, time **14.7 s -> 9.4 s (-36.1%)**, path **13.0 m -> 8.3 m (-36.2%)** |
+| **H2 Dual-Height Array (`C2`, n=24)** | Best accuracy (**1.03 m** error) and fastest (**17.0 s**, **10.5 m** path) at **87.5%** |
+| **Geodesic Planning Latency** | Flat adjacency Dijkstra (`coarse=32, thresh=0.12`): all suites **3.10-12.55 ms/step** |
 
-> Honest finding (`ETHANOL` C2 ablation): Fixed `hit_threshold=10 ppm` tuned for buoyant H2 saturates on dense floor-pooling ethanol (`60.2%` of room >10 ppm at `z=0.3 m`), so `high_only` (50.0%) beat `low_only`/`dual` (12.5%) — motivating gas-adaptive thresholding and per-channel likelihoods in M4.
+> Honest finding (`ETHANOL` C2 ablation): Fixed `hit_threshold=10 ppm` tuned for buoyant H2 saturates on dense floor-pooling ethanol (`60.2%` of room >10 ppm at `z=0.3 m`), capping ethanol success at `25.0%` — motivating gas-adaptive thresholding and per-channel likelihoods before real-car ethanol tests.
 
 ---
 

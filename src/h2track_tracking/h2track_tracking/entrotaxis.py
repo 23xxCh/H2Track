@@ -1,16 +1,19 @@
-"""Active information-theoretic source search planners (H2Track M2).
+"""Active information-theoretic source search planners (H2Track M2/M3.1).
 
 Implements three cleanly comparable strategies sharing a unified interface
 (pure Python / NumPy, < 15 ms per decision on RK3566 ARM64):
-1. ``entrotaxis``  — Expected Shannon entropy reduction (mutual information)
-                     minus travel cost, with obstacle-aware geodesic distances
-                     and %LEL safety stand-off bias.
+1. ``entrotaxis``  — Global coverage/frontier sweep when no plume has been hit
+                     yet (eliminates aimless orbiting in clean air), transitioning
+                     smoothly into expected Shannon entropy reduction (mutual
+                     information) minus travel cost with %LEL safety stand-off
+                     once gas is detected.
 2. ``pf_map``      — Greedy pursuit toward the Particle Filter posterior mean.
-3. ``surge_cast``  — Classic wind-aware upwind Surge + crosswind Cast baseline.
+3. ``surge_cast``  — Classic wind-aware upwind Surge + crosswind Cast baseline
+                     (with the same unvisited-sector patrol sweep before first hit).
 
-Also provides a lightweight 8-connected BFS shortest-path waypoint follower on
-the coarse GeodesicGrid so the robot navigates cleanly around walls and pillars
-without ever clipping or getting trapped in dead ends.
+Also provides a lightweight 8-connected Dijkstra gradient waypoint follower on
+the conservative coarse GeodesicGrid so the robot navigates cleanly around walls
+and racks without clipping corners or stalling in dead ends.
 """
 
 from __future__ import annotations
@@ -31,13 +34,16 @@ class PlannerConfig:
     step_radius_m: float = 1.45
     n_candidates: int = 10
     travel_cost_weight: float = 0.045  # entropy bits per meter trade-off
-    revisit_penalty: float = 0.08
-    revisit_radius_m: float = 0.85
+    revisit_penalty: float = 0.12
+    revisit_radius_m: float = 0.90
     critical_lel_pct: float = 25.0  # switch to flanking stand-off bias above this
-    confirm_ppm: float = 1.4
-    track_ppm: float = 3.2
-    found_std_m: float = 0.85
-    found_dist_m: float = 1.25
+    confirm_ppm: float = 6.0  # aligned with BeliefConfig.hit_threshold (10.0 ppm)
+    track_ppm: float = 10.0
+    found_std_m: float = 0.72
+    found_dist_m: float = 1.15
+    found_min_hits: int = 8
+    found_min_peak_ppm: float = 18.0
+    sweep_after_miss_ticks: int = 24  # re-enter global sweep if plume lost for long
 
 
 @dataclass
@@ -49,6 +55,12 @@ class PlannerDecision:
     best_ig: float
 
 
+def _cell_center(geo: Any, r: int, c: int) -> tuple[float, float]:
+    wx = geo.x_min + (c + 0.5) * geo.cell_dx
+    wy = geo.y_max - (r + 0.5) * geo.cell_dy
+    return (float(wx), float(wy))
+
+
 def compute_next_waypoint(
     belief: BeliefParticleFilter,
     start_x: float,
@@ -56,18 +68,17 @@ def compute_next_waypoint(
     goal_x: float,
     goal_y: float,
 ) -> tuple[float, float]:
-    """Return an obstacle-free next waypoint stepping along BFS shortest path."""
+    """Return an obstacle-free next waypoint stepping along geodesic shortest path."""
     geo = belief.geo
     sr, sc = geo._nearest_free_cell(*geo.world_to_cell(start_x, start_y))
     gr, gc = geo._nearest_free_cell(*geo.world_to_cell(goal_x, goal_y))
     if (sr, sc) == (gr, gc):
         return (goal_x, goal_y)
 
-    # Run BFS backwards from goal to start to read the gradient cleanly
     dist_goal = geo.distance_map_from(goal_x, goal_y)
     cur_d = float(dist_goal[sr, sc])
     if cur_d >= 90.0:
-        return (goal_x, goal_y)
+        return _cell_center(geo, gr, gc)
 
     best_r, best_c = sr, sc
     best_d = cur_d
@@ -78,14 +89,15 @@ def compute_next_waypoint(
                 continue
             nr, nc = sr + dr, sc + dc
             if 0 <= nr < ch and 0 <= nc < cw and not geo.blocked[nr, nc]:
+                # Prevent corner-cutting through diagonal adjacent walls
+                if dr != 0 and dc != 0 and (geo.blocked[sr + dr, sc] or geo.blocked[sr, sc + dc]):
+                    continue
                 d = float(dist_goal[nr, nc])
                 if d < best_d:
                     best_d = d
                     best_r, best_c = nr, nc
 
-    wx = geo.x_min + (best_c + 0.5) * geo.cell_dx
-    wy = geo.y_max - (best_r + 0.5) * geo.cell_dy
-    return (float(wx), float(wy))
+    return _cell_center(geo, best_r, best_c)
 
 
 def _shannon_entropy_bits(weights: np.ndarray) -> float:
@@ -96,31 +108,74 @@ def _shannon_entropy_bits(weights: np.ndarray) -> float:
 
 
 class SourceSearchPlanner:
-    """Unified planner supporting Entrotaxis, PF-MAP, and Surge-Cast."""
+    """Unified planner supporting Entrotaxis (+ global sweep), PF-MAP, and Surge-Cast."""
 
     def __init__(self, belief: BeliefParticleFilter, config: PlannerConfig | None = None) -> None:
         self.belief = belief
         self.cfg = config or PlannerConfig()
-        self._recent_visits: deque[tuple[float, float]] = deque(maxlen=28)
+        self._recent_visits: deque[tuple[float, float]] = deque(maxlen=48)
+        self._visit_grid = np.zeros((belief.geo.ch, belief.geo.cw), dtype=np.float32)
+        self._blacklist: dict[tuple[int, int], int] = {}
         self._cast_sign = 1.0
         self._cast_ticks = 0
         self._last_hit_pose: tuple[float, float] | None = None
+        self._steps_since_hit = 0
+        self._active_target: tuple[float, float] | None = None
+        self._active_target_age = 0
+        self._locked_source: tuple[float, float] | None = None
+        self._tick = 0
 
     def reset(self) -> None:
         self._recent_visits.clear()
+        self._visit_grid.fill(0.0)
+        self._blacklist.clear()
         self._cast_sign = 1.0
         self._cast_ticks = 0
         self._last_hit_pose = None
+        self._steps_since_hit = 0
+        self._active_target = None
+        self._active_target_age = 0
+        self._locked_source = None
+        self._tick = 0
 
     def set_strategy(self, strategy: str) -> None:
         if strategy in ("entrotaxis", "pf_map", "surge_cast"):
             self.cfg.strategy = strategy
+            self._active_target = None
+            self._active_target_age = 0
+
+    def notify_stuck(self, target_x: float, target_y: float) -> None:
+        """Blacklist a temporarily unreachable target and force immediate replanning."""
+        geo = self.belief.geo
+        r, c = geo.world_to_cell(target_x, target_y)
+        self._blacklist[(r, c)] = self._tick + 40
+        self._active_target = None
+        self._active_target_age = 0
+        self._cast_sign *= -1.0
+
+    def _is_blacklisted(self, r: int, c: int) -> bool:
+        exp = self._blacklist.get((r, c))
+        if exp is None:
+            return False
+        if self._tick >= exp:
+            del self._blacklist[(r, c)]
+            return False
+        return True
+
+    def _mark_visited(self, robot_x: float, robot_y: float) -> None:
+        """Mark cells inside the robot's ~1.0 m sensing footprint as swept."""
+        geo = self.belief.geo
+        rr, cc = geo.world_to_cell(robot_x, robot_y)
+        rad_r = max(1, int(round(0.95 / max(geo.cell_dy, 0.05))))
+        rad_c = max(1, int(round(0.95 / max(geo.cell_dx, 0.05))))
+        r0, r1 = max(0, rr - rad_r), min(geo.ch, rr + rad_r + 1)
+        c0, c1 = max(0, cc - rad_c), min(geo.cw, cc + rad_c + 1)
+        self._visit_grid[r0:r1, c0:c1] += 1.0
 
     def _sample_candidates(self, robot_x: float, robot_y: float) -> list[tuple[float, float]]:
         """Generate collision-free candidate probe positions around robot."""
         geo = self.belief.geo
         cands: list[tuple[float, float]] = []
-        # Two rings: near step (0.9m) and far step (step_radius_m) + cardinal spread
         for radius, count, offset in (
             (self.cfg.step_radius_m, self.cfg.n_candidates, 0.0),
             (self.cfg.step_radius_m * 0.65, max(4, self.cfg.n_candidates // 2), math.pi / self.cfg.n_candidates),
@@ -132,24 +187,94 @@ class SourceSearchPlanner:
                 if not (geo.x_min + 0.25 <= cx <= geo.x_max - 0.25 and geo.y_min + 0.25 <= cy <= geo.y_max - 0.25):
                     continue
                 r, c = geo.world_to_cell(cx, cy)
-                if not geo.blocked[r, c]:
+                if not geo.blocked[r, c] and not self._is_blacklisted(r, c):
                     cands.append((cx, cy))
 
-        # Always include 2 global informative targets from high-weight belief quantile
-        # so the robot can break out of empty rooms quickly!
         mx, my, std_m = self.belief.estimate()
         if std_m > 0.6:
             r, c = geo.world_to_cell(mx, my)
-            if not geo.blocked[r, c]:
+            if not geo.blocked[r, c] and not self._is_blacklisted(r, c):
                 cands.append((mx, my))
         if not cands:
             cands.append((robot_x, robot_y))
         return cands
 
+    def _select_sweep_target(
+        self,
+        robot_x: float,
+        robot_y: float,
+        wind_x: float,
+        wind_y: float,
+    ) -> tuple[float, float]:
+        """Pick an informative unvisited reachable cell for systematic plume acquisition.
+
+        Zero-cheat global coverage: never accesses true leak location; prefers large
+        unswept corridors/sectors with mild crosswind sweep bias to slice plumes quickly.
+        """
+        geo = self.belief.geo
+        if self._active_target is not None:
+            tx, ty = self._active_target
+            tr, tc = geo.world_to_cell(tx, ty)
+            if (
+                math.hypot(robot_x - tx, robot_y - ty) > 0.85
+                and not geo.blocked[tr, tc]
+                and not self._is_blacklisted(tr, tc)
+                and self._active_target_age < 26
+            ):
+                self._active_target_age += 1
+                return self._active_target
+
+        dmap = geo.distance_map_from(robot_x, robot_y)
+        min_visit = float(np.min(self._visit_grid[~geo.blocked])) if np.any(~geo.blocked) else 0.0
+        # If nearly everything was swept once, reset visit map to begin a fresh pass
+        if min_visit >= 1.0:
+            self._visit_grid *= 0.25
+
+        wn = math.hypot(wind_x, wind_y)
+        px_wind, py_wind = (-wind_y / wn, wind_x / wn) if wn > 0.25 else (0.0, 0.0)
+        ch, cw = geo.ch, geo.cw
+        # Stride 2 for O(250) RK3566-instant scanning
+        best_score = -1e9
+        best_pt: tuple[float, float] | None = None
+        for r in range(0, ch, 2):
+            for c in range(0, cw, 2):
+                if geo.blocked[r, c] or self._is_blacklisted(r, c):
+                    continue
+                gd = float(dmap[r, c])
+                if gd >= 85.0 or gd < 1.2:
+                    continue
+                r0, r1 = max(0, r - 2), min(ch, r + 3)
+                c0, c1 = max(0, c - 2), min(cw, c + 3)
+                patch_free = ~geo.blocked[r0:r1, c0:c1]
+                if not np.any(patch_free):
+                    continue
+                local_unvisited = float(np.mean(self._visit_grid[r0:r1, c0:c1][patch_free] < 0.5))
+                cell_unvisited = 1.0 if self._visit_grid[r, c] < 0.5 else 0.0
+                wx, wy = _cell_center(geo, r, c)
+                # Prefer sweeping across the wind vector to intersect plumes early
+                dx, dy = wx - robot_x, wy - robot_y
+                dn = math.hypot(dx, dy) + 1e-6
+                crosswind_bonus = 0.22 * abs((dx * px_wind + dy * py_wind) / dn) if wn > 0.25 else 0.0
+                # Sweet-spot distance: far enough to leave current pocket, near enough to sweep smoothly
+                dist_penalty = 0.08 * abs(gd - 3.6) + 0.025 * gd
+                score = 1.4 * cell_unvisited + 1.1 * local_unvisited + crosswind_bonus - dist_penalty
+                if score > best_score:
+                    best_score = score
+                    best_pt = (wx, wy)
+
+        if best_pt is None:
+            mx, my, _ = self.belief.estimate()
+            fr, fc = geo._nearest_free_cell(*geo.world_to_cell(mx, my))
+            best_pt = _cell_center(geo, fr, fc)
+
+        self._active_target = best_pt
+        self._active_target_age = 0
+        return best_pt
+
     def _revisit_cost(self, cx: float, cy: float) -> float:
         r2 = self.cfg.revisit_radius_m ** 2
         hits = sum(1 for vx, vy in self._recent_visits if (cx - vx) ** 2 + (cy - vy) ** 2 < r2)
-        return self.cfg.revisit_penalty * min(hits, 4)
+        return self.cfg.revisit_penalty * min(hits, 5)
 
     def _decide_entrotaxis(
         self,
@@ -160,17 +285,36 @@ class SourceSearchPlanner:
         obs_ppm: float,
         lel_pct: float,
     ) -> PlannerDecision:
+        is_critical = lel_pct >= self.cfg.critical_lel_pct
+        has_recent_plume = (
+            obs_ppm >= self.cfg.confirm_ppm
+            or (self.belief.hit_count > 0 and self._steps_since_hit < self.cfg.sweep_after_miss_ticks)
+        )
+
+        # Phase 1: Systematic global coverage sweep until a genuine plume hit occurs
+        if not has_recent_plume and not is_critical:
+            tx, ty = self._select_sweep_target(robot_x, robot_y, wind_x, wind_y)
+            return PlannerDecision(
+                tx,
+                ty,
+                "PATROL",
+                [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.5}],
+                0.0,
+            )
+
+        # Phase 2: Information-theoretic Entrotaxis active source localization
+        self._active_target = None
         w = self.belief.weights
         h_cur = _shannon_entropy_bits(w)
         cands = self._sample_candidates(robot_x, robot_y)
         dmap_robot = self.belief.geo.distance_map_from(robot_x, robot_y)
 
-        # Evaluate expected posterior entropy reduction for each candidate
+        wn = math.hypot(wind_x, wind_y)
+        ux, uy = (wind_x / wn, wind_y / wn) if wn > 0.1 else (0.0, 0.0)
         best_u = -1e9
         best_pt = cands[0]
         best_ig = 0.0
         scored: list[dict[str, float]] = []
-        is_critical = lel_pct >= self.cfg.critical_lel_pct
         mx, my, _ = self.belief.estimate()
 
         for cx, cy in cands:
@@ -178,7 +322,6 @@ class SourceSearchPlanner:
             p_hit = float(np.sum(w * p_det))
             p_miss = max(1e-9, 1.0 - p_hit)
 
-            # Hypothetical normalized posteriors under binary hit / miss observation
             wh = w * p_det
             wh_sum = float(np.sum(wh))
             if wh_sum > 1e-12:
@@ -198,18 +341,21 @@ class SourceSearchPlanner:
             if geo_cost >= 90.0:
                 geo_cost = 12.0
 
-            # Slightly stronger revisit penalty keeps Entrotaxis sweeping rooms cleanly
             utility = ig - self.cfg.travel_cost_weight * geo_cost - self._revisit_cost(cx, cy)
 
-            # Slight attraction to belief centroid only when far away & not in critical %LEL
             if not is_critical:
                 cur_d_est = math.hypot(robot_x - mx, robot_y - my)
                 cand_d_est = math.hypot(cx - mx, cy - my)
-                utility += 0.025 * (cur_d_est - cand_d_est)
+                utility += 0.03 * (cur_d_est - cand_d_est)
+                # Physics prior: on a fresh plume hit, gently bias upwind instead of diving downwind
+                if obs_ppm >= self.cfg.confirm_ppm and wn > 0.1:
+                    dx, dy = cx - robot_x, cy - robot_y
+                    dn = math.hypot(dx, dy) + 1e-6
+                    upwind_dot = -(dx * ux + dy * uy) / dn
+                    utility += 0.04 * upwind_dot
             else:
-                # Safety %LEL stand-off: prefer tangential flanking over rushing straight into core
-                d_to_est = math.hypot(cx - mx, cy - my)
-                if d_to_est < 0.85:
+                # Safety %LEL stand-off: flank around the core instead of entering >=25% LEL
+                if math.hypot(cx - mx, cy - my) < 0.85:
                     utility -= 0.18
 
             scored.append({"x": round(cx, 3), "y": round(cy, 3), "ig": round(ig, 4), "utility": round(utility, 4)})
@@ -218,7 +364,8 @@ class SourceSearchPlanner:
                 best_pt = (cx, cy)
                 best_ig = ig
 
-        mode = "SAFETY_FLANK" if is_critical else ("SEEK_TRACK" if obs_ppm >= self.cfg.track_ppm else "ACTIVE_SEARCH")
+        is_tracking = obs_ppm >= self.cfg.track_ppm and self.belief.hit_count >= 1
+        mode = "SAFETY_FLANK" if is_critical else ("SEEK_TRACK" if is_tracking else "ACTIVE_SEARCH")
         return PlannerDecision(best_pt[0], best_pt[1], mode, scored, best_ig)
 
     def _decide_pf_map(self, robot_x: float, robot_y: float, obs_ppm: float) -> PlannerDecision:
@@ -226,9 +373,9 @@ class SourceSearchPlanner:
         r, c = self.belief.geo.world_to_cell(mx, my)
         if self.belief.geo.blocked[r, c]:
             fr, fc = self.belief.geo._nearest_free_cell(r, c)
-            mx = self.belief.geo.x_min + (fc + 0.5) * self.belief.geo.cell_dx
-            my = self.belief.geo.y_max - (fr + 0.5) * self.belief.geo.cell_dy
-        mode = "SEEK_TRACK" if obs_ppm >= self.cfg.track_ppm else "ACTIVE_SEARCH"
+            mx, my = _cell_center(self.belief.geo, fr, fc)
+        is_tracking = obs_ppm >= self.cfg.track_ppm and self.belief.hit_count >= 1
+        mode = "SEEK_TRACK" if is_tracking else ("ACTIVE_SEARCH" if self.belief.hit_count > 0 else "PATROL")
         return PlannerDecision(mx, my, mode, [{"x": round(mx, 3), "y": round(my, 3), "ig": 0.0, "utility": 1.0}], 0.0)
 
     def _decide_surge_cast(
@@ -246,30 +393,26 @@ class SourceSearchPlanner:
         if obs_ppm >= self.cfg.confirm_ppm:
             self._last_hit_pose = (robot_x, robot_y)
             self._cast_ticks = 0
-            # Surge upwind!
+            self._active_target = None
             tx = robot_x - ux * 1.4
             ty = robot_y - uy * 1.4
-            mode = "SEEK_TRACK"
-        elif self._last_hit_pose is not None:
-            # Cast crosswind laterally with alternating sweeps
+            mode = "SEEK_TRACK" if obs_ppm >= self.cfg.track_ppm else "ACTIVE_SEARCH"
+        elif self._last_hit_pose is not None and self._steps_since_hit < 22:
             self._cast_ticks += 1
-            if self._cast_ticks % 10 == 0:
+            if self._cast_ticks % 8 == 0:
                 self._cast_sign *= -1.0
             perp_x, perp_y = -uy * self._cast_sign, ux * self._cast_sign
-            tx = robot_x + perp_x * 1.5 - ux * 0.2
-            ty = robot_y + perp_y * 1.5 - uy * 0.2
+            tx = robot_x + perp_x * 1.6 - ux * 0.25
+            ty = robot_y + perp_y * 1.6 - uy * 0.25
             mode = "ACTIVE_SEARCH"
         else:
-            # Patrol sweep toward less-visited free cell
-            mx, my, _ = self.belief.estimate()
-            tx, ty = mx, my
+            tx, ty = self._select_sweep_target(robot_x, robot_y, wind_x, wind_y)
             mode = "PATROL"
 
         tx = float(np.clip(tx, geo.x_min + 0.35, geo.x_max - 0.35))
         ty = float(np.clip(ty, geo.y_min + 0.35, geo.y_max - 0.35))
         fr, fc = geo._nearest_free_cell(*geo.world_to_cell(tx, ty))
-        tx = geo.x_min + (fc + 0.5) * geo.cell_dx
-        ty = geo.y_max - (fr + 0.5) * geo.cell_dy
+        tx, ty = _cell_center(geo, fr, fc)
         return PlannerDecision(tx, ty, mode, [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.5}], 0.0)
 
     def decide(
@@ -282,19 +425,30 @@ class SourceSearchPlanner:
         *,
         lel_pct: float = 0.0,
     ) -> PlannerDecision:
+        self._tick += 1
+        self._mark_visited(robot_x, robot_y)
         if not self._recent_visits or math.hypot(
             robot_x - self._recent_visits[-1][0], robot_y - self._recent_visits[-1][1]
         ) > 0.35:
             self._recent_visits.append((robot_x, robot_y))
 
+        if obs_ppm >= self.cfg.confirm_ppm:
+            self._steps_since_hit = 0
+        else:
+            self._steps_since_hit += 1
+
+        if self._locked_source is not None:
+            return PlannerDecision(self._locked_source[0], self._locked_source[1], "SOURCE_FOUND", [], 0.0)
+
         mx, my, std_m = self.belief.estimate()
-        # Never declare SOURCE_FOUND without real gas hit confirmation!
+        # Require strong confirmed evidence + close range before latching SOURCE_FOUND
         if (
-            self.belief.hit_count >= 3
-            and self.belief.max_obs_ppm >= 6.0
+            self.belief.hit_count >= self.cfg.found_min_hits
+            and self.belief.max_obs_ppm >= self.cfg.found_min_peak_ppm
             and std_m <= self.cfg.found_std_m
             and math.hypot(robot_x - mx, robot_y - my) <= self.cfg.found_dist_m
         ):
+            self._locked_source = (mx, my)
             return PlannerDecision(mx, my, "SOURCE_FOUND", [], 0.0)
 
         if self.cfg.strategy == "entrotaxis":

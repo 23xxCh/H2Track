@@ -64,6 +64,11 @@ class SensorLagCompensator:
             return self.last_output
 
         correction = self.cfg.gain * tau * self._smooth_deriv
+        if correction > 0.0:
+            # Suppress single-frame noise amplification near baseline (e.g. 0.4->1.9 ppm jitter)
+            # while preserving full acceleration on real plume ramps.
+            rel_cap = max(1.5, 1.5 * c)
+            correction = min(correction, rel_cap)
         correction = max(-self.cfg.max_boost_ppm, min(self.cfg.max_boost_ppm, correction))
         est = max(0.0, min(self.cfg.max_output_ppm, c + correction))
         self.last_output = est

@@ -45,7 +45,7 @@ class GeodesicGrid:
         y_min: float,
         y_max: float,
         *,
-        coarse_size: int = 28,
+        coarse_size: int = 32,
     ) -> None:
         self.x_min = float(x_min)
         self.x_max = float(x_max)
@@ -66,7 +66,7 @@ class GeodesicGrid:
             r0, r1 = r * sr, min(h, (r + 1) * sr)
             for c in range(cw):
                 c0, c1 = c * sc, min(w, (c + 1) * sc)
-                if np.mean(occupied[r0:r1, c0:c1]) >= 0.45:
+                if np.mean(occupied[r0:r1, c0:c1]) >= 0.12:
                     self.blocked[r, c] = True
 
         self._dist_cache: dict[tuple[int, int], np.ndarray] = {}
@@ -167,7 +167,7 @@ class BeliefParticleFilter:
         self.x_min, self.x_max = float(x_min), float(x_max)
         self.y_min, self.y_max = float(y_min), float(y_max)
         self._rng = np.random.default_rng(self.cfg.seed)
-        self.geo = GeodesicGrid(self.occupied, self.x_min, self.x_max, self.y_min, self.y_max, coarse_size=28)
+        self.geo = GeodesicGrid(self.occupied, self.x_min, self.x_max, self.y_min, self.y_max, coarse_size=32)
 
         self._free_rc = np.argwhere(~self.geo.blocked)
         if len(self._free_rc) == 0:

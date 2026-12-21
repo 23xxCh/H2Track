@@ -103,6 +103,8 @@ class PlumeStudioSession:
         self._lel_history: list[float] = []
         self._entropy_history: list[float] = []
         self._comp_history: list[float] = []
+        self._stuck_anchor: tuple[float, float] = (self.engine.robot_x, self.engine.robot_y)
+        self._stuck_ticks: int = 0
 
     def _build_engine(self, scene_name: str) -> Any:
         scenes_dir = _find_scenes_dir()
@@ -171,6 +173,8 @@ class PlumeStudioSession:
         self._lel_history.clear()
         self._entropy_history.clear()
         self._comp_history.clear()
+        self._stuck_anchor = (self.engine.robot_x, self.engine.robot_y)
+        self._stuck_ticks = 0
         self._last_decision = self.planner.decide(
             self.engine.robot_x, self.engine.robot_y, *self.engine.wind.vector, 0.0
         )
@@ -186,6 +190,15 @@ class PlumeStudioSession:
             level, label = "NORMAL", "安全巡检 · NORMAL"
         return {"lel_pct": round(lel_pct, 1), "level": level, "label": label, "peak_ppm": round(reading_ppm, 2)}
 
+    def _is_robot_clear(self, x: float, y: float, radius: float = 0.14) -> bool:
+        gmap = self.engine.map
+        if not (gmap.x_min + radius <= x <= gmap.x_max - radius and gmap.y_min + radius <= y <= gmap.y_max - radius):
+            return False
+        for ox, oy in ((0.0, 0.0), (radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)):
+            if bool(gmap.is_occupied_world(x + ox, y + oy)):
+                return False
+        return True
+
     def _step_m2_robot(self, dt: float, wx: float, wy: float, obs_ppm: float, lel_pct: float) -> None:
         if self._tick_count % 6 == 0:
             self._last_decision = self.planner.decide(
@@ -194,29 +207,59 @@ class PlumeStudioSession:
         dec = self._last_decision
         self.engine.robot_mode = dec.mode
         if dec.mode == "SOURCE_FOUND":
-            speed = 0.0
-        else:
-            wx_pt, wy_pt = self._compute_next_waypoint(
-                self.belief, self.engine.robot_x, self.engine.robot_y, dec.target_x, dec.target_y
+            self._stuck_ticks = 0
+            return
+
+        # Stuck detection: break out cleanly if corner-wedged for > 1.2 s
+        self._stuck_ticks += 1
+        if self._stuck_ticks >= 15:
+            moved = math.hypot(
+                self.engine.robot_x - self._stuck_anchor[0],
+                self.engine.robot_y - self._stuck_anchor[1],
             )
-            dx = wx_pt - self.engine.robot_x
-            dy = wy_pt - self.engine.robot_y
-            dist = math.hypot(dx, dy)
-            if dist > 0.05:
-                desired = math.atan2(dy, dx)
-                err = math.atan2(math.sin(desired - self.engine.robot_yaw), math.cos(desired - self.engine.robot_yaw))
-                self.engine.robot_yaw += float(max(-2.6 * dt, min(2.6 * dt, err)))
-                speed = 0.85 if dec.mode != "SAFETY_FLANK" else 0.7
-                nx = self.engine.robot_x + math.cos(self.engine.robot_yaw) * speed * dt
-                ny = self.engine.robot_y + math.sin(self.engine.robot_yaw) * speed * dt
+            self._stuck_anchor = (self.engine.robot_x, self.engine.robot_y)
+            self._stuck_ticks = 0
+            if moved < 0.16:
+                self.planner.notify_stuck(dec.target_x, dec.target_y)
+                self._last_decision = self.planner.decide(
+                    self.engine.robot_x, self.engine.robot_y, wx, wy, obs_ppm, lel_pct=lel_pct
+                )
+                dec = self._last_decision
+                self.engine.robot_mode = dec.mode
+
+        wx_pt, wy_pt = self._compute_next_waypoint(
+            self.belief, self.engine.robot_x, self.engine.robot_y, dec.target_x, dec.target_y
+        )
+        dx = wx_pt - self.engine.robot_x
+        dy = wy_pt - self.engine.robot_y
+        dist = math.hypot(dx, dy)
+        if dist > 0.05:
+            desired = math.atan2(dy, dx)
+            err = math.atan2(math.sin(desired - self.engine.robot_yaw), math.cos(desired - self.engine.robot_yaw))
+            self.engine.robot_yaw += float(max(-3.6 * dt, min(3.6 * dt, err)))
+            speed = 0.95 if dec.mode != "SAFETY_FLANK" else 0.72
+            move_d = min(dist, speed * dt)
+            # Try direct yaw heading, then goal heading, then sliding fan angles
+            for ang in (
+                self.engine.robot_yaw,
+                desired,
+                desired + 0.65,
+                desired - 0.65,
+                desired + 1.25,
+                desired - 1.25,
+                desired + 1.85,
+                desired - 1.85,
+            ):
+                nx = self.engine.robot_x + math.cos(ang) * move_d
+                ny = self.engine.robot_y + math.sin(ang) * move_d
+                if self._is_robot_clear(nx, ny, radius=0.14):
+                    self.engine.robot_x, self.engine.robot_y = nx, ny
+                    self.engine.robot_yaw = ang
+                    break
                 if not bool(self.engine.map.is_occupied_world(nx, ny)):
                     self.engine.robot_x, self.engine.robot_y = nx, ny
-                elif not bool(self.engine.map.is_occupied_world(
-                    self.engine.robot_x + (dx / dist) * speed * dt,
-                    self.engine.robot_y + (dy / dist) * speed * dt,
-                )):
-                    self.engine.robot_x += (dx / dist) * speed * dt
-                    self.engine.robot_y += (dy / dist) * speed * dt
+                    self.engine.robot_yaw = ang
+                    break
 
         tr = self.engine.robot_trail
         if not tr or math.hypot(self.engine.robot_x - tr[-1][0], self.engine.robot_y - tr[-1][1]) > 0.12:
@@ -363,7 +406,7 @@ class PlumeStudioSession:
             obs_peak = max(obs_low, obs_high)
             wx, wy = self.engine.wind.vector
 
-            if self._tick_count % 2 == 0:
+            if self._tick_count % 2 == 0 and self._last_decision.mode != "SOURCE_FOUND":
                 self.belief.update(self.engine.robot_x, self.engine.robot_y, obs_peak, wx, wy)
 
             safety = self._compute_safety(
