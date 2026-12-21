@@ -164,7 +164,23 @@ class PlumeStudioSession:
     def _build_planner(self, belief: Any) -> Any:
         return self._SourceSearchPlanner(belief, self._PlannerConfig(strategy=self.strategy))
 
+    def _move_robot_to_start(self) -> None:
+        self.engine.robot_x, self.engine.robot_y = self.engine.map.nearest_free_point(
+            0.5 * (self.engine.map.x_min + self.engine.map.x_max) + 1.8,
+            0.5 * (self.engine.map.y_min + self.engine.map.y_max) + 1.0,
+            min_clearance=0.35,
+        )
+
     def _reset_search_state(self) -> None:
+        # Critical: purge stale sensor lag buffers & history so teleporting back to start
+        # NEVER injects a phantom 60+ ppm ghost leak into the fresh Particle Filter!
+        self.engine.sensor_low.reset()
+        self.engine.sensor_high.reset()
+        self.engine._history_t.clear()
+        self.engine._history_low.clear()
+        self.engine._history_high.clear()
+        self.engine._history_raw_low.clear()
+        self.engine._history_raw_high.clear()
         self.belief.reset()
         self.planner.reset()
         self.lag_low.reset()
@@ -332,6 +348,7 @@ class PlumeStudioSession:
                 map_changed = True
         elif cmd == "set_gas":
             self.gas_type = str(msg.get("gas_type", self.gas_type))
+            self._move_robot_to_start()
             self.engine.set_gas_type(self.gas_type)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
@@ -342,11 +359,7 @@ class PlumeStudioSession:
             if st in ("entrotaxis", "pf_map", "surge_cast"):
                 self.strategy = st
                 self.planner.set_strategy(st)
-                self.engine.robot_x, self.engine.robot_y = self.engine.map.nearest_free_point(
-                    0.5 * (self.engine.map.x_min + self.engine.map.x_max) + 1.8,
-                    0.5 * (self.engine.map.y_min + self.engine.map.y_max) + 1.0,
-                    min_clearance=0.35,
-                )
+                self._move_robot_to_start()
                 self._reset_search_state()
         elif cmd == "set_lag_comp":
             self.use_lag_comp = bool(msg.get("enabled", True))
@@ -383,6 +396,7 @@ class PlumeStudioSession:
         elif cmd == "set_source":
             x = float(msg.get("x", self.engine.config.source_x))
             y = float(msg.get("y", self.engine.config.source_y))
+            self._move_robot_to_start()
             self.engine.set_source(x, y)
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=4.0, dt=0.1)
@@ -390,13 +404,9 @@ class PlumeStudioSession:
         elif cmd == "set_paused":
             self.paused = bool(msg.get("paused", False))
         elif cmd == "reset":
+            self._move_robot_to_start()
             self.engine.reset_plume()
             self.engine.warmup(duration_sec=9.0, dt=0.1)
-            self.engine.robot_x, self.engine.robot_y = self.engine.map.nearest_free_point(
-                0.5 * (self.engine.map.x_min + self.engine.map.x_max) + 1.8,
-                0.5 * (self.engine.map.y_min + self.engine.map.y_max) + 1.0,
-                min_clearance=0.35,
-            )
             self._reset_search_state()
         return map_changed
 

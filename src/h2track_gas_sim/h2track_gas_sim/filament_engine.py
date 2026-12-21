@@ -673,19 +673,24 @@ class FilamentEngine:
             self._pos[:, 1] = cand_y
 
             # Ventilated industrial boundary outflow: filaments hitting the outer room
-            # perimeter exit through louvers/exhaust instead of piling up in corners.
-            margin = 0.22
-            vented = (
+            # perimeter rapidly age/exhaust once they spread past the near-source zone
+            # (age > 2.2 s), keeping the leaking tank plume vivid & physically buoyant
+            # while eliminating fake 60-120 ppm corner pile-ups!
+            margin = 0.14
+            on_perimeter = (
                 (cand_x <= self.map.x_min + margin)
                 | (cand_x >= self.map.x_max - margin)
                 | (cand_y <= self.map.y_min + margin)
                 | (cand_y >= self.map.y_max - margin)
             )
+            if np.any(on_perimeter):
+                self._age[on_perimeter] += 2.2 * dt
             # Also rapidly dissipate any filament stuck stationary against an interior wall
             if np.any(hit):
                 stuck = np.zeros(len(cand_x), dtype=bool)
                 stuck[hit] = still_hit
                 self._age[stuck] += 1.5 * dt
+            vented = on_perimeter & (self._age > 2.2)
             if np.any(vented):
                 keep = ~vented
                 self._pos = self._pos[keep]

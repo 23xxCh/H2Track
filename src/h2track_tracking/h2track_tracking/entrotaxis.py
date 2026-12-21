@@ -43,7 +43,7 @@ class PlannerConfig:
     found_dist_m: float = 1.35
     found_min_hits: int = 10
     found_min_peak_ppm: float = 25.0
-    sweep_after_miss_ticks: int = 22  # re-enter peak-return/sweep if plume lost
+    sweep_after_miss_ticks: int = 28  # re-enter peak-return/sweep if plume lost
 
 
 @dataclass
@@ -236,6 +236,14 @@ class SourceSearchPlanner:
 
         wn = math.hypot(wind_x, wind_y)
         px_wind, py_wind = (-wind_y / wn, wind_x / wn) if wn > 0.25 else (0.0, 0.0)
+        # Estimate recent travel direction for smooth forward momentum (prevents circling/reversing)
+        hx, hy = 0.0, 0.0
+        if len(self._recent_visits) >= 2:
+            vx = robot_x - self._recent_visits[-2][0]
+            vy = robot_y - self._recent_visits[-2][1]
+            vn = math.hypot(vx, vy)
+            if vn > 0.05:
+                hx, hy = vx / vn, vy / vn
         ch, cw = geo.ch, geo.cw
         # Stride 2 for O(250) RK3566-instant scanning
         best_score = -1e9
@@ -245,7 +253,7 @@ class SourceSearchPlanner:
                 if geo.blocked[r, c] or self._is_blacklisted(r, c):
                     continue
                 gd = float(dmap[r, c])
-                if gd >= 85.0 or gd < 1.2:
+                if gd >= 85.0 or gd < 1.15:
                     continue
                 r0, r1 = max(0, r - 2), min(ch, r + 3)
                 c0, c1 = max(0, c - 2), min(cw, c + 3)
@@ -255,13 +263,13 @@ class SourceSearchPlanner:
                 local_unvisited = float(np.mean(self._visit_grid[r0:r1, c0:c1][patch_free] < 0.5))
                 cell_unvisited = 1.0 if self._visit_grid[r, c] < 0.5 else 0.0
                 wx, wy = _cell_center(geo, r, c)
-                # Prefer sweeping across the wind vector to intersect plumes early
                 dx, dy = wx - robot_x, wy - robot_y
                 dn = math.hypot(dx, dy) + 1e-6
-                crosswind_bonus = 0.22 * abs((dx * px_wind + dy * py_wind) / dn) if wn > 0.25 else 0.0
-                # Sweet-spot distance: far enough to leave current pocket, near enough to sweep smoothly
-                dist_penalty = 0.08 * abs(gd - 3.6) + 0.025 * gd
-                score = 1.4 * cell_unvisited + 1.1 * local_unvisited + crosswind_bonus - dist_penalty
+                # Smooth forward momentum + mild crosswind bias; monotonic nearest-frontier cost
+                crosswind_bonus = 0.16 * abs((dx * px_wind + dy * py_wind) / dn) if wn > 0.25 else 0.0
+                fwd_bonus = 0.28 * ((dx * hx + dy * hy) / dn) if (hx != 0.0 or hy != 0.0) else 0.0
+                dist_penalty = 0.12 * gd
+                score = 1.4 * cell_unvisited + 1.05 * local_unvisited + crosswind_bonus + fwd_bonus - dist_penalty
                 if score > best_score:
                     best_score = score
                     best_pt = (wx, wy)
@@ -341,17 +349,22 @@ class SourceSearchPlanner:
         # directly instead of wandering off to unrelated corners!
         if not has_recent_plume and not is_critical:
             mx, my, std_m = self.belief.estimate()
-            if self.belief.hit_count > 0 and std_m < 2.8 and math.hypot(robot_x - mx, robot_y - my) > 0.9:
-                geo = self.belief.geo
-                fr, fc = geo._nearest_free_cell(*geo.world_to_cell(mx, my))
-                tx, ty = _cell_center(geo, fr, fc)
-                return PlannerDecision(
-                    tx,
-                    ty,
-                    "SEEK_TRACK",
-                    [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.85}],
-                    0.0,
-                )
+            bp = self.belief.best_obs_pose
+            # Prefer verifying the hottest observation point if posterior is moderately narrowed
+            # and closer/more reliable than a stale room-center mean (stops backtracking!).
+            if self.belief.hit_count > 0 and std_m < 3.0:
+                tx_raw, ty_raw = (mx, my) if std_m < 1.8 else (bp if bp is not None else (mx, my))
+                if math.hypot(robot_x - tx_raw, robot_y - ty_raw) > 0.9:
+                    geo = self.belief.geo
+                    fr, fc = geo._nearest_free_cell(*geo.world_to_cell(tx_raw, ty_raw))
+                    tx, ty = _cell_center(geo, fr, fc)
+                    return PlannerDecision(
+                        tx,
+                        ty,
+                        "SEEK_TRACK",
+                        [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.85}],
+                        0.0,
+                    )
             tx, ty = self._select_sweep_target(robot_x, robot_y, wind_x, wind_y)
             return PlannerDecision(
                 tx,
@@ -400,12 +413,21 @@ class SourceSearchPlanner:
             if geo_cost >= 90.0:
                 geo_cost = 12.0
 
-            utility = ig - self.cfg.travel_cost_weight * geo_cost - self._revisit_cost(cx, cy)
+            fwd_u = 0.0
+            if len(self._recent_visits) >= 2:
+                hx_r = robot_x - self._recent_visits[-2][0]
+                hy_r = robot_y - self._recent_visits[-2][1]
+                hn = math.hypot(hx_r, hy_r)
+                if hn > 0.05:
+                    dn = math.hypot(cx - robot_x, cy - robot_y) + 1e-6
+                    fwd_u = 0.028 * (((cx - robot_x) * hx_r + (cy - robot_y) * hy_r) / (hn * dn))
+            utility = ig - self.cfg.travel_cost_weight * geo_cost - self._revisit_cost(cx, cy) + fwd_u
 
             if not is_critical:
-                cur_d_est = math.hypot(robot_x - mx, robot_y - my)
-                cand_d_est = math.hypot(cx - mx, cy - my)
-                utility += 0.03 * (cur_d_est - cand_d_est)
+                anchor = (mx, my) if self.belief.hit_count >= 5 else (self.belief.best_obs_pose or (mx, my))
+                cur_d_est = math.hypot(robot_x - anchor[0], robot_y - anchor[1])
+                cand_d_est = math.hypot(cx - anchor[0], cy - anchor[1])
+                utility += 0.045 * (cur_d_est - cand_d_est)
                 # Physics prior: on a hot plume hit, bias strongly upwind (never dive downwind!)
                 if obs_ppm >= self.cfg.confirm_ppm and wn > 0.1:
                     dx, dy = cx - robot_x, cy - robot_y

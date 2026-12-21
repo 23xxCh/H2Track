@@ -108,7 +108,7 @@ If any step fails, do not start the formal demo.
 
 ---
 
-## Benchmark Results (M3 — 312 Trials, Ventilated Physics + PF/Peak-Return)
+## Benchmark Results (M3 — 312 Trials, Smooth Sweep + Ventilated Outflow)
 
 Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures, and root-cause analysis: **[`docs/benchmark/RESULTS.md`](./docs/benchmark/RESULTS.md)**.
 
@@ -116,14 +116,14 @@ Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures
 
 | Highlight | Measured Result |
 |---|---|
-| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **100.0%** (**0.95 m**, **11.4 s**, **10.1 m** path) vs `surge_cast` 75.0% |
-| **Walled Lab (`baseline`, n=48)** | `entrotaxis` **87.5%** (**0.97 m sub-meter**, **3.02 ms**); `pf_map` **81.2%**; `surge_cast` **100.0%** |
-| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **68.8%** (**2.01 m**, **1.92 ms**) vs `surge_cast` 18.8% / `pf_map` 0.0% |
-| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **100.0%**, error **1.15 m -> 0.84 m (-27.0%)**, time **14.1 s -> 12.4 s** |
-| **H2 Dual-Height Array (`C2`, n=24)** | **100.0%** (**1.06 m**, **10.0 s**, **8.8 m** path) vs `low_only` 25.4 s / 22.7 m |
-| **ETHANOL Auto-Improvement (`C2`, n=24)** | Relative peak threshold lifted `dual` **12.5% -> 50.0%**, `high_only` **50.0% -> 87.5%** |
-| **8-Wind Matrix (`baseline`, 0-315 deg)** | **15/16 (93.8%) true locks** after fixing outer-wall filament pile-up |
-| **Compute Budget (RK3566-ready)** | 312 trials in **13.8 s**; `entrotaxis` **1.92-10.65 ms/step** (pure Python/NumPy) |
+| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **93.8%** (**1.18 m**, **16.8 s**, **12.5 m** path) vs `surge_cast` 87.5% / 25.8 s |
+| **Walled Lab (`baseline`, n=48)** | `entrotaxis` **81.2%** (**1.08 m**, **19.4 m**, **3.73 ms**); `pf_map` **68.8%**; `surge_cast` **100.0%** |
+| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **62.5%** (**1.97 m**, **1.99 ms**) vs `surge_cast` 50.0% / `pf_map` 0.0% |
+| **Turbulent Wind (`Suite B`, n=24)** | `entrotaxis` **87.5%** (**16.0 s**, **8.1 m** path — **2.6x shorter** than `surge_cast`) |
+| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **91.7% -> 100.0%**, time **26.2 s -> 13.7 s (-47.7%)**, error **1.15 m -> 0.88 m** |
+| **H2 Dual-Height Array (`C2`, n=24)** | **100.0%**, **sub-meter accuracy (0.99 m)** vs `low_only` 87.5% / 39.5 s |
+| **ETHANOL Auto-Improvement (`C2`, n=24)** | Relative peak threshold lifted `dual` **12.5% -> 62.5%**, `high_only` **50.0% -> 75.0%** |
+| **Compute Budget (RK3566-ready)** | 312 trials in **16.9 s**; `entrotaxis` **1.99-10.57 ms/step** (pure Python/NumPy) |
 
 ---
 
