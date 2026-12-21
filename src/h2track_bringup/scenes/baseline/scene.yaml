@@ -1,0 +1,59 @@
+world: scenes/baseline/h2track_lab.world
+map: scenes/baseline/maps/baseline_map.yaml
+nav2_params: scenes/baseline/nav2_params.yaml
+scene_name: baseline
+use_gaden: true
+use_slam: false
+nav2_autostart: true
+localizer_node: amcl
+use_rviz: true
+headless: false
+mission_manager:
+  initial_pose:
+    x: 3.0
+    y: 2.0
+    yaw: 3.14159
+  patrol_points:
+  - - 2.0
+    - 2.0
+  - - 0.0
+    - 2.0
+  - - -2.0
+    - 2.0
+  - - -4.0
+    - 2.0
+  enter_threshold: 3.0
+  exit_threshold: 1.5
+  source_threshold: 8.0
+  confirm_samples: 1
+  source_radius: 1.0
+  source_hold_steps: 1
+  adaptive_source_ratio: 0.7
+  track_step: 0.8
+  sweep_angle_deg: 45.0
+gas_source:
+  x: -4.0
+  y: 1.95
+gaden:
+  enabled: true
+  project_path: install/test_env/share/test_env/scenarios/Exp_C/environment_configurations/config1
+  playback_id: scene1
+  player_freq: 1.0
+  sensor_topic: /gaden/sensor_reading
+  sensor_frame: gas_sensor_link
+  fixed_frame: gaden_map
+  map_offset_x: 5.0
+  map_offset_y: 5.0
+  map_offset_z: 0.0
+  map_roll: 0.0
+  map_pitch: 0.0
+  map_yaw: 0.0
+gas_field:
+  source_strength: 15.0
+  decay_rate: 0.5
+  plume_stddev: 1.0
+  wind_x: 0.4
+  wind_y: 0.0
+  noise_stddev: 0.05
+  gas_type: "H2"
+  publish_rate_hz: 5.0

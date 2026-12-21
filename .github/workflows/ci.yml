@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install Ruff
+        run: pip install ruff
+      - name: Run Ruff checks
+        run: ruff check src/h2track_tracking src/h2track_gas_sim src/h2track_web src/h2track_utils
+
+  build-and-test:
+    runs-on: ubuntu-22.04
+    container:
+      image: ros:humble
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq python3-pip ros-humble-xacro ros-humble-nav2-msgs ros-humble-tf-transformations
+          pip3 install --no-cache-dir -r requirements.txt
+      - name: Build ROS 2 workspace
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --symlink-install
+      - name: Run full pytest suite
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          source install/setup.bash
+          python3 -m pytest src/h2track_tracking/test src/h2track_gas_sim/test src/h2track_web/test src/h2track_bringup/test -v

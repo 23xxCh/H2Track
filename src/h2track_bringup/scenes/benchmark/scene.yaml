@@ -1,0 +1,73 @@
+scene_name: benchmark
+description: 标准化测试场景，用于算法对比实验
+world: scenes/warehouse/warehouse.world
+map: scenes/warehouse/maps/warehouse_map.yaml
+nav2_params: scenes/warehouse/nav2_params.yaml
+use_gaden: true
+use_slam: false
+nav2_autostart: true
+localizer_node: amcl
+model_path: scenes/warehouse/models
+
+mission_manager:
+  initial_pose:
+    x: 0.0
+    y: 0.0
+    yaw: 0.0
+  patrol_points:
+  - [2.0, 2.0]
+  - [-2.0, 2.0]
+  - [-2.0, -2.0]
+  - [2.0, -2.0]
+  enter_threshold: 0.5
+  exit_threshold: 0.3
+  source_threshold: 3.0
+  confirm_samples: 2
+  track_exit_samples: 3
+  source_radius: 0.8
+  source_hold_steps: 2
+  track_step: 0.4
+  sweep_angle_deg: 30.0
+
+# NOTE: gas_source must match the GADEN scenario's source position because
+# this scene reuses the h2track_warehouse GADEN project_path. Warehouse's
+# GADEN source is at (3.6, -3.038551). A mismatch would cause the tracker
+# to search at a location where no gas is actually present.
+gas_source:
+  x: 3.6
+  y: -3.038551
+
+gaden:
+  enabled: true
+  project_path: install/test_env/share/test_env/scenarios/h2track_warehouse/environment_configurations/config1
+  playback_id: scene1
+  player_freq: 0.5
+  sensor_topic: /gaden/sensor_reading
+  sensor_frame: gas_sensor_link
+  fixed_frame: gaden_map
+  map_offset_x: 0.0
+  map_offset_y: 0.0
+  map_offset_z: 0.0
+  map_roll: 0.0
+  map_pitch: 0.0
+  map_yaw: 0.0
+
+gas_field:
+  source_strength: 200.0
+  decay_rate: 0.65
+  plume_stddev: 1.5
+  wind_x: 0.18
+  wind_y: -0.06
+  noise_stddev: 0.03
+  gas_type: "H2"
+  publish_rate_hz: 5.0
+
+fusion:
+  use_fusion: true
+  fusion_mode: weighted
+  pf_weight: 0.35
+  surge_weight: 0.65
+
+wind_estimation:
+  estimate_wind: gradient
+  min_samples: 8

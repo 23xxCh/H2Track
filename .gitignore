@@ -1,0 +1,46 @@
+# ROS 2 build artifacts
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.venv/
+venv/
+
+# Node / Web console
+node_modules/
+src/h2track_web/web_console/node_modules/
+
+# Debug, visualization & runtime artifacts
+artifacts/
+.playwright-mcp/
+frames_*.gv
+frames_*.pdf
+heatmap_*.png
+*.db
+*.sqlite
+*.sqlite3
+
+# Secrets & keys (never commit!)
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.pub
+.env
+.env.*
+
+# Editor / agent workdirs
+.worktrees/
+.claude-flow/
+.DS_Store
+Thumbs.db

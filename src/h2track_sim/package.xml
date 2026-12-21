@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>h2track_sim</name>
+  <version>0.1.0</version>
+  <description>Metapackage — assets moved to h2track_bringup and h2track_description.</description>
+  <maintainer email="user@example.com">user</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>h2track_bringup</depend>
+  <depend>h2track_description</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+    <architecture_independent/>
+  </export>
+</package>

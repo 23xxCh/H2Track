@@ -1,0 +1,80 @@
+[project]
+name = "h2track"
+version = "1.0.0"
+description = "Autonomous Hydrogen (H2) Gas Source Localization & Tracking Simulation in ROS 2 Humble + Gazebo"
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = [
+    "install/",
+    "build/",
+    "log/",
+    ".venv/",
+    "venv/",
+    "src/h2track_web/web_console/node_modules/",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4"]
+ignore = ["E501", "E402", "B017", "B905", "F841"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "h2track_tracking",
+    "h2track_gas_sim",
+    "h2track_web",
+    "h2track_utils",
+    "h2track_bringup",
+]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+exclude = [
+    "install/",
+    "build/",
+    "log/",
+]
+
+[tool.pytest.ini_options]
+testpaths = [
+    "src/h2track_tracking/test",
+    "src/h2track_gas_sim/test",
+    "src/h2track_web/test",
+    "src/h2track_bringup/test",
+]
+addopts = "-v --tb=short -p no:launch_testing -p no:launch_ros"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = [
+    "src/h2track_tracking/h2track_tracking",
+    "src/h2track_gas_sim/h2track_gas_sim",
+    "src/h2track_web/h2track_web",
+    "src/h2track_utils/h2track_utils",
+]
+omit = [
+    "*/test/*",
+    "*/__pycache__/*",
+    "*/install/*",
+]
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
