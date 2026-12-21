@@ -362,6 +362,7 @@ class PlumeStudioSession:
             self.leak_scale = max(0.3, min(5.0, float(msg.get("scale", self.leak_scale))))
             self.engine.config.filament_mass = 1.6 * self.leak_scale
         elif cmd == "set_wind":
+            prev_mode, prev_spd, prev_dir = self.wind_mode, self.wind_speed, self.wind_direction_deg
             if msg.get("mode") is not None:
                 self.wind_mode = str(msg["mode"])
             if msg.get("speed") is not None:
@@ -373,6 +374,10 @@ class PlumeStudioSession:
                 mean_speed=self.wind_speed,
                 mean_direction_deg=self.wind_direction_deg,
             )
+            ang_diff = abs(((self.wind_direction_deg - prev_dir + 180.0) % 360.0) - 180.0)
+            if self.wind_mode != prev_mode or ang_diff >= 25.0 or abs(self.wind_speed - prev_spd) >= 0.35:
+                self.belief.soft_reset()
+                self.planner.reset()
         elif cmd == "set_slice_z":
             self.slice_z = max(0.08, min(self.engine.map.ceiling_height - 0.1, float(msg.get("z", self.slice_z))))
         elif cmd == "set_source":

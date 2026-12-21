@@ -108,22 +108,22 @@ If any step fails, do not start the formal demo.
 
 ---
 
-## Benchmark Results (M3 — 312 Trials, Post Loop-Fix)
+## Benchmark Results (M3 — 312 Trials, Ventilated Physics + PF/Peak-Return)
 
-Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures, and engineering analysis: **[`docs/benchmark/RESULTS.md`](./docs/benchmark/RESULTS.md)**.
+Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures, and root-cause analysis: **[`docs/benchmark/RESULTS.md`](./docs/benchmark/RESULTS.md)**.
 
 ![Algorithm x Scene Comparison](./docs/benchmark/fig1_algorithm_comparison.png)
 
 | Highlight | Measured Result |
 |---|---|
-| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **93.8%** success, **1.26 m** error, **16.2 s** (vs `surge_cast` 75.0%, 26.4 s) |
-| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **62.5%** (**2.04 m**, **3.10 ms**) vs `surge_cast` 25.0% / `pf_map` 0.0% |
-| **Walled Lab (`baseline`, n=48)** | `entrotaxis` **62.5%** (up from 25.0%, error halved **3.15 m -> 1.60 m**); `surge_cast` **87.5%** |
-| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **100.0%** success, time **14.7 s -> 9.4 s (-36.1%)**, path **13.0 m -> 8.3 m (-36.2%)** |
-| **H2 Dual-Height Array (`C2`, n=24)** | Best accuracy (**1.03 m** error) and fastest (**17.0 s**, **10.5 m** path) at **87.5%** |
-| **Geodesic Planning Latency** | Flat adjacency Dijkstra (`coarse=32, thresh=0.12`): all suites **3.10-12.55 ms/step** |
-
-> Honest finding (`ETHANOL` C2 ablation): Fixed `hit_threshold=10 ppm` tuned for buoyant H2 saturates on dense floor-pooling ethanol (`60.2%` of room >10 ppm at `z=0.3 m`), capping ethanol success at `25.0%` — motivating gas-adaptive thresholding and per-channel likelihoods before real-car ethanol tests.
+| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **100.0%** (**0.95 m**, **11.4 s**, **10.1 m** path) vs `surge_cast` 75.0% |
+| **Walled Lab (`baseline`, n=48)** | `entrotaxis` **87.5%** (**0.97 m sub-meter**, **3.02 ms**); `pf_map` **81.2%**; `surge_cast` **100.0%** |
+| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **68.8%** (**2.01 m**, **1.92 ms**) vs `surge_cast` 18.8% / `pf_map` 0.0% |
+| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **100.0%**, error **1.15 m -> 0.84 m (-27.0%)**, time **14.1 s -> 12.4 s** |
+| **H2 Dual-Height Array (`C2`, n=24)** | **100.0%** (**1.06 m**, **10.0 s**, **8.8 m** path) vs `low_only` 25.4 s / 22.7 m |
+| **ETHANOL Auto-Improvement (`C2`, n=24)** | Relative peak threshold lifted `dual` **12.5% -> 50.0%**, `high_only` **50.0% -> 87.5%** |
+| **8-Wind Matrix (`baseline`, 0-315 deg)** | **15/16 (93.8%) true locks** after fixing outer-wall filament pile-up |
+| **Compute Budget (RK3566-ready)** | 312 trials in **13.8 s**; `entrotaxis` **1.92-10.65 ms/step** (pure Python/NumPy) |
 
 ---
 

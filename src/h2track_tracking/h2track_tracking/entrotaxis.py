@@ -40,10 +40,10 @@ class PlannerConfig:
     confirm_ppm: float = 6.0  # aligned with BeliefConfig.hit_threshold (10.0 ppm)
     track_ppm: float = 10.0
     found_std_m: float = 0.72
-    found_dist_m: float = 1.15
-    found_min_hits: int = 8
-    found_min_peak_ppm: float = 18.0
-    sweep_after_miss_ticks: int = 24  # re-enter global sweep if plume lost for long
+    found_dist_m: float = 1.35
+    found_min_hits: int = 10
+    found_min_peak_ppm: float = 25.0
+    sweep_after_miss_ticks: int = 22  # re-enter peak-return/sweep if plume lost
 
 
 @dataclass
@@ -120,6 +120,8 @@ class SourceSearchPlanner:
         self._cast_ticks = 0
         self._last_hit_pose: tuple[float, float] | None = None
         self._steps_since_hit = 0
+        self._steps_since_hot = 0
+        self._peak_checked_pose: tuple[float, float] | None = None
         self._active_target: tuple[float, float] | None = None
         self._active_target_age = 0
         self._locked_source: tuple[float, float] | None = None
@@ -133,6 +135,8 @@ class SourceSearchPlanner:
         self._cast_ticks = 0
         self._last_hit_pose = None
         self._steps_since_hit = 0
+        self._steps_since_hot = 0
+        self._peak_checked_pose: tuple[float, float] | None = None
         self._active_target = None
         self._active_target_age = 0
         self._locked_source = None
@@ -286,13 +290,68 @@ class SourceSearchPlanner:
         lel_pct: float,
     ) -> PlannerDecision:
         is_critical = lel_pct >= self.cfg.critical_lel_pct
+        peak = self.belief.max_obs_ppm
+        hot_thresh = max(self.cfg.track_ppm, 0.45 * peak)
+        is_hot = obs_ppm >= hot_thresh
+
+        # Peak-Return + Upwind-Surge: if the robot smelled strong gas (>18 ppm) but drifted
+        # into a weak tail (<40% peak), STOP wandering downwind and climb upwind from peak!
+        bp = self.belief.best_obs_pose
+        already_checked = (
+            bp is not None
+            and self._peak_checked_pose is not None
+            and math.hypot(bp[0] - self._peak_checked_pose[0], bp[1] - self._peak_checked_pose[1]) < 0.6
+        )
+        if (
+            not is_critical
+            and bp is not None
+            and peak >= 18.0
+            and not is_hot
+            and not already_checked
+            and self._steps_since_hot >= 6
+        ):
+            bx, by = bp
+            wn = math.hypot(wind_x, wind_y)
+            ux, uy = (wind_x / wn, wind_y / wn) if wn > 0.1 else (0.0, 0.0)
+            geo = self.belief.geo
+            tx = float(np.clip(bx - ux * 1.15, geo.x_min + 0.35, geo.x_max - 0.35))
+            ty = float(np.clip(by - uy * 1.15, geo.y_min + 0.35, geo.y_max - 0.35))
+            if math.hypot(robot_x - tx, robot_y - ty) < 0.85:
+                # Mark this peak-upwind point checked once so we NEVER ping-pong back to it!
+                self._peak_checked_pose = bp
+                tx, ty = self._select_sweep_target(robot_x, robot_y, wind_x, wind_y)
+                return PlannerDecision(tx, ty, "PATROL", [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.5}], 0.0)
+            fr, fc = geo._nearest_free_cell(*geo.world_to_cell(tx, ty))
+            tx, ty = _cell_center(geo, fr, fc)
+            return PlannerDecision(
+                tx,
+                ty,
+                "SEEK_TRACK",
+                [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.9}],
+                0.0,
+            )
+
         has_recent_plume = (
             obs_ppm >= self.cfg.confirm_ppm
             or (self.belief.hit_count > 0 and self._steps_since_hit < self.cfg.sweep_after_miss_ticks)
         )
 
-        # Phase 1: Systematic global coverage sweep until a genuine plume hit occurs
+        # Phase 1: Systematic global coverage sweep when blind; if we already saw gas
+        # and the posterior has narrowed (std_m < 2.8 m), go verify the PF estimate
+        # directly instead of wandering off to unrelated corners!
         if not has_recent_plume and not is_critical:
+            mx, my, std_m = self.belief.estimate()
+            if self.belief.hit_count > 0 and std_m < 2.8 and math.hypot(robot_x - mx, robot_y - my) > 0.9:
+                geo = self.belief.geo
+                fr, fc = geo._nearest_free_cell(*geo.world_to_cell(mx, my))
+                tx, ty = _cell_center(geo, fr, fc)
+                return PlannerDecision(
+                    tx,
+                    ty,
+                    "SEEK_TRACK",
+                    [{"x": round(tx, 3), "y": round(ty, 3), "ig": 0.0, "utility": 0.85}],
+                    0.0,
+                )
             tx, ty = self._select_sweep_target(robot_x, robot_y, wind_x, wind_y)
             return PlannerDecision(
                 tx,
@@ -347,12 +406,13 @@ class SourceSearchPlanner:
                 cur_d_est = math.hypot(robot_x - mx, robot_y - my)
                 cand_d_est = math.hypot(cx - mx, cy - my)
                 utility += 0.03 * (cur_d_est - cand_d_est)
-                # Physics prior: on a fresh plume hit, gently bias upwind instead of diving downwind
+                # Physics prior: on a hot plume hit, bias strongly upwind (never dive downwind!)
                 if obs_ppm >= self.cfg.confirm_ppm and wn > 0.1:
                     dx, dy = cx - robot_x, cy - robot_y
                     dn = math.hypot(dx, dy) + 1e-6
                     upwind_dot = -(dx * ux + dy * uy) / dn
-                    utility += 0.04 * upwind_dot
+                    w_up = 0.095 if is_hot else 0.045
+                    utility += w_up * upwind_dot
             else:
                 # Safety %LEL stand-off: flank around the core instead of entering >=25% LEL
                 if math.hypot(cx - mx, cy - my) < 0.85:
@@ -432,21 +492,34 @@ class SourceSearchPlanner:
         ) > 0.35:
             self._recent_visits.append((robot_x, robot_y))
 
+        peak = self.belief.max_obs_ppm
         if obs_ppm >= self.cfg.confirm_ppm:
             self._steps_since_hit = 0
         else:
             self._steps_since_hit += 1
 
+        if obs_ppm >= max(self.cfg.track_ppm, 0.45 * peak):
+            self._steps_since_hot = 0
+            self._peak_checked_pose = None
+        else:
+            self._steps_since_hot += 1
+
         if self._locked_source is not None:
             return PlannerDecision(self._locked_source[0], self._locked_source[1], "SOURCE_FOUND", [], 0.0)
 
         mx, my, std_m = self.belief.estimate()
-        # Require strong confirmed evidence + close range before latching SOURCE_FOUND
+        bp = self.belief.best_obs_pose
+        consistent_with_peak = bp is not None and math.hypot(mx - bp[0], my - bp[1]) <= 1.8
+        currently_hot = obs_ppm >= max(15.0, 0.45 * peak)
+        # Strict source confirmation: must be actively smelling hot gas right at the converged belief!
+        dist_ok = math.hypot(robot_x - mx, robot_y - my) <= (1.85 if lel_pct >= self.cfg.critical_lel_pct else self.cfg.found_dist_m)
         if (
             self.belief.hit_count >= self.cfg.found_min_hits
-            and self.belief.max_obs_ppm >= self.cfg.found_min_peak_ppm
+            and peak >= self.cfg.found_min_peak_ppm
             and std_m <= self.cfg.found_std_m
-            and math.hypot(robot_x - mx, robot_y - my) <= self.cfg.found_dist_m
+            and dist_ok
+            and consistent_with_peak
+            and currently_hot
         ):
             self._locked_source = (mx, my)
             return PlannerDecision(mx, my, "SOURCE_FOUND", [], 0.0)

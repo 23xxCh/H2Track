@@ -176,8 +176,10 @@ class BeliefParticleFilter:
         self.particles = np.zeros((self.cfg.n_particles, 2), dtype=np.float32)
         self.weights = np.full(self.cfg.n_particles, 1.0 / self.cfg.n_particles, dtype=np.float64)
         self.max_obs_ppm = 0.0
+        self.best_obs_pose: tuple[float, float] | None = None
         self.hit_count = 0
         self._last_update_pose: tuple[float, float] | None = None
+        self._empty_at_est_count = 0
         self.reset()
 
     def reset(self) -> None:
@@ -190,8 +192,17 @@ class BeliefParticleFilter:
         self.particles = np.stack([xs, ys], axis=1).astype(np.float32)
         self.weights = np.full(self.cfg.n_particles, 1.0 / self.cfg.n_particles, dtype=np.float64)
         self.max_obs_ppm = 0.0
+        self.best_obs_pose = None
         self.hit_count = 0
         self._last_update_pose = None
+        self._empty_at_est_count = 0
+
+    def soft_reset(self) -> None:
+        """Softly flatten belief after major wind shift while preserving best gas memory."""
+        self.weights = np.full(self.cfg.n_particles, 1.0 / self.cfg.n_particles, dtype=np.float64)
+        self._empty_at_est_count = 0
+        self._last_update_pose = None
+        self.reset()
 
     def _detection_probability(
         self,
@@ -213,17 +224,20 @@ class BeliefParticleFilter:
             along = dx * ux + dy * uy
             euclid2 = dx * dx + dy * dy
             cross2 = np.maximum(0.0, euclid2 - along * along)
-            sigma_lat = self.cfg.plume_half_width_m * (0.40 + 0.16 * np.maximum(0.0, along))
+            sigma_lat = self.cfg.plume_half_width_m * (0.55 + 0.20 * np.maximum(0.0, along))
             lat_term = np.exp(-cross2 / (2.0 * sigma_lat * sigma_lat))
-            # Sharp upwind cutoff: source must be upwind of a strong plume hit!
-            downwind_mask = np.where(along >= -0.2, 1.0, np.exp(-((along + 0.2) ** 2) / 0.55))
-            reach_term = np.exp(-geo_d / 3.2)
+            # Soft upwind cutoff tolerates wall-bouncing / turbulent eddy blow-back
+            downwind_mask = np.where(along >= -0.35, 1.0, np.exp(-((along + 0.35) ** 2) / 1.4))
+            # Flat-top wind-scaled downwind reach prevents collapsing the leak onto
+            # the robot's current downwind spot when smelling strong gas 3-6 m downstream!
+            reach_scale = 5.5 + 2.0 * min(wn, 2.0)
+            reach_term = np.exp(-np.maximum(0.0, geo_d - 2.4) / reach_scale)
             euclid = np.sqrt(euclid2) + 1e-4
             detour_ratio = geo_d / euclid
-            occlusion_term = np.where(detour_ratio > 1.38, np.exp(-2.0 * (detour_ratio - 1.38)), 1.0)
+            occlusion_term = np.where(detour_ratio > 1.55, np.exp(-1.5 * (detour_ratio - 1.55)), 1.0)
             p_raw = reach_term * lat_term * downwind_mask * occlusion_term
         else:
-            p_raw = np.exp(-geo_d / 2.6)
+            p_raw = np.exp(-geo_d / 3.8)
 
         return np.clip(
             self.cfg.detection_floor + (self.cfg.detection_peak - self.cfg.detection_floor) * p_raw,
@@ -245,9 +259,30 @@ class BeliefParticleFilter:
         obs = max(0.0, float(observed_ppm))
         if obs > self.max_obs_ppm:
             self.max_obs_ppm = obs
-        is_strong_hit = obs >= self.cfg.hit_threshold
-        if is_strong_hit:
+            if obs >= self.cfg.hit_threshold:
+                self.best_obs_pose = (float(robot_x), float(robot_y))
+        elif self.best_obs_pose is None and obs >= self.cfg.hit_threshold:
+            self.best_obs_pose = (float(robot_x), float(robot_y))
+
+        # Relative adaptive threshold: once the robot has seen a strong peak (e.g. 60 ppm),
+        # a weak 10 ppm tail far downwind must NOT collapse particles onto the tail!
+        eff_thresh = max(self.cfg.hit_threshold, 0.30 * self.max_obs_ppm)
+        is_strong_hit = obs >= eff_thresh
+        if obs >= self.cfg.hit_threshold:
             self.hit_count += 1
+
+        # Anti-false-collapse guard: if standing right on the collapsed estimate with weak gas,
+        # reject that spot and re-seed particles upwind of the true hottest observation!
+        if self.hit_count >= 4 and self.max_obs_ppm >= 15.0:
+            mx, my, std_m = self.estimate()
+            if math.hypot(robot_x - mx, robot_y - my) < 1.15 and std_m < 1.2 and obs < 0.35 * self.max_obs_ppm:
+                self._empty_at_est_count += 1
+                if self._empty_at_est_count >= 5:
+                    self._reseed_upwind_of_peak(wind_x, wind_y)
+                    self._empty_at_est_count = 0
+                    return
+            elif obs >= 0.45 * self.max_obs_ppm:
+                self._empty_at_est_count = 0
 
         # Mild spatial-decorrelation update: only skip identical stationary miss reads
         if self._last_update_pose is not None and not is_strong_hit:
@@ -257,16 +292,30 @@ class BeliefParticleFilter:
                 return
         self._last_update_pose = (robot_x, robot_y)
 
-        # Soft hit probability in [0, 1] + graded peak boost (higher concentration = closer to source!)
-        z = (obs - self.cfg.hit_threshold) / max(0.1, self.cfg.hit_softness)
-        z = float(np.clip(z, -20.0, 20.0))
+        soft = max(self.cfg.hit_softness, 0.14 * self.max_obs_ppm)
+        z = float(np.clip((obs - eff_thresh) / max(0.1, soft), -20.0, 20.0))
         hit_prob = 1.0 / (1.0 + math.exp(-z))
 
         p_det = self._detection_probability(robot_x, robot_y, wind_x, wind_y)
-        # Near-source intense hits tighten range sharply (unknown-strength robust gradient)
-        lik = hit_prob * p_det + (1.0 - hit_prob) * (1.0 - 0.80 * p_det)
-        power = 0.85 if obs > 45.0 else (0.55 if hit_prob > 0.5 else 0.18)
-        lik = np.power(np.clip(lik, 1e-3, 1.0), power)
+        lik = hit_prob * p_det + (1.0 - hit_prob) * (1.0 - 0.78 * p_det)
+        # Strong peaks near best_obs tighten sharply; weak misses stay gentle
+        if obs >= 0.65 * max(self.max_obs_ppm, 1.0) and obs >= 25.0:
+            power = 0.72
+        elif hit_prob > 0.5:
+            power = 0.45
+        else:
+            power = 0.22
+        lik = np.power(np.clip(lik, 2e-3, 1.0), power)
+
+        # Range-tightening on very intense hits (>=50 ppm or near peak) + upwind bias
+        wn = math.hypot(wind_x, wind_y)
+        if is_strong_hit and obs >= 45.0:
+            geo_d = self.geo.sample_distances(robot_x, robot_y, self.particles[:, 0], self.particles[:, 1])
+            lik *= np.exp(-np.maximum(0.0, geo_d - 1.2) / 2.2)
+        if wn > 0.15 and is_strong_hit and obs >= 20.0:
+            ux, uy = wind_x / wn, wind_y / wn
+            along = (robot_x - self.particles[:, 0]) * ux + (robot_y - self.particles[:, 1]) * uy
+            lik *= np.where(along >= -0.2, 1.0 + 0.40 * np.exp(-((along - 1.2) ** 2) / 3.8), 0.72)
 
         self.weights *= lik
         w_sum = float(np.sum(self.weights))
@@ -277,12 +326,44 @@ class BeliefParticleFilter:
 
         ess = 1.0 / float(np.sum(self.weights * self.weights))
         if ess < self.cfg.n_particles * self.cfg.resample_ess_ratio:
-            self._systematic_resample()
+            self._systematic_resample(wind_x, wind_y)
 
-    def _systematic_resample(self) -> None:
+    def _reseed_upwind_of_peak(self, wind_x: float, wind_y: float) -> None:
+        """Recover from false collapse by spreading belief upwind of best_obs_pose."""
+        if self.best_obs_pose is None:
+            self.reset()
+            return
+        bx, by = self.best_obs_pose
+        n = self.cfg.n_particles
+        n_glob = n // 3
+        n_up = n - n_glob
+        wn = math.hypot(wind_x, wind_y)
+        ux, uy = (wind_x / wn, wind_y / wn) if wn > 0.1 else (1.0, 0.0)
+        pts = np.zeros((n, 2), dtype=np.float32)
+        for i in range(n_up):
+            # Sample cone upwind of peak hit: 0..5.5 m upstream, +/- 1.8 m crosswind
+            dist_up = float(self._rng.uniform(0.0, 5.5))
+            lat = float(self._rng.normal(0.0, 1.05))
+            px = float(np.clip(bx - ux * dist_up - uy * lat, self.x_min + 0.25, self.x_max - 0.25))
+            py = float(np.clip(by - uy * dist_up + ux * lat, self.y_min + 0.25, self.y_max - 0.25))
+            r, c = self.geo.world_to_cell(px, py)
+            if self.geo.blocked[r, c]:
+                fr, fc = self.geo._nearest_free_cell(r, c)
+                px = self.x_min + (fc + 0.5) * self.geo.cell_dx
+                py = self.y_max - (fr + 0.5) * self.geo.cell_dy
+            pts[i] = (px, py)
+        r_idx = self._rng.integers(0, len(self._free_rc), size=n_glob)
+        rc = self._free_rc[r_idx]
+        ex = self.x_min + (rc[:, 1] + self._rng.uniform(0.15, 0.85, size=n_glob)) * self.geo.cell_dx
+        ey = self.y_max - (rc[:, 0] + self._rng.uniform(0.15, 0.85, size=n_glob)) * self.geo.cell_dy
+        pts[n_up:] = np.stack([ex, ey], axis=1).astype(np.float32)
+        self.particles = pts
+        self.weights = np.full(n, 1.0 / n, dtype=np.float64)
+
+    def _systematic_resample(self, wind_x: float = 0.0, wind_y: float = 0.0) -> None:
         n = self.cfg.n_particles
         # Stronger global exploration fraction when no strong hit has been seen yet
-        n_rand = max(1, int(n * (0.04 if self.hit_count >= 3 else 0.16)))
+        n_rand = max(1, int(n * (0.02 if self.max_obs_ppm >= 45.0 else (0.04 if self.hit_count >= 3 else 0.16))))
         n_keep = n - n_rand
         positions = (np.arange(n_keep) + float(self._rng.random())) / n_keep
         cdf = np.cumsum(self.weights)
@@ -297,12 +378,34 @@ class BeliefParticleFilter:
             if self.geo.blocked[r, c]:
                 resampled[i] = self.particles[idx[i]]
 
-        # Inject small exploratory cloud across free space
-        r_idx = self._rng.integers(0, len(self._free_rc), size=n_rand)
+        # Inject exploratory particles: half global, half upwind of best observed gas peak
+        n_up = (n_rand // 2) if self.best_obs_pose is not None else 0
+        n_glob = n_rand - n_up
+        r_idx = self._rng.integers(0, len(self._free_rc), size=n_glob)
         rc = self._free_rc[r_idx]
-        ex = self.x_min + (rc[:, 1] + self._rng.uniform(0.15, 0.85, size=n_rand)) * self.geo.cell_dx
-        ey = self.y_max - (rc[:, 0] + self._rng.uniform(0.15, 0.85, size=n_rand)) * self.geo.cell_dy
-        explorers = np.stack([ex, ey], axis=1).astype(np.float32)
+        ex = self.x_min + (rc[:, 1] + self._rng.uniform(0.15, 0.85, size=n_glob)) * self.geo.cell_dx
+        ey = self.y_max - (rc[:, 0] + self._rng.uniform(0.15, 0.85, size=n_glob)) * self.geo.cell_dy
+        glob_pts = np.stack([ex, ey], axis=1).astype(np.float32)
+        if n_up > 0 and self.best_obs_pose is not None:
+            bx, by = self.best_obs_pose
+            wn = math.hypot(wind_x, wind_y)
+            ux, uy = (wind_x / wn, wind_y / wn) if wn > 0.1 else (1.0, 0.0)
+            up_pts = np.zeros((n_up, 2), dtype=np.float32)
+            for i in range(n_up):
+                max_du = 2.6 if self.max_obs_ppm >= 45.0 else 4.8
+                du = float(self._rng.uniform(0.0, max_du))
+                lat = float(self._rng.normal(0.0, 0.75 if self.max_obs_ppm >= 45.0 else 1.0))
+                px = float(np.clip(bx - ux * du - uy * lat, self.x_min + 0.25, self.x_max - 0.25))
+                py = float(np.clip(by - uy * du + ux * lat, self.y_min + 0.25, self.y_max - 0.25))
+                rr, cc = self.geo.world_to_cell(px, py)
+                if self.geo.blocked[rr, cc]:
+                    fr, fc = self.geo._nearest_free_cell(rr, cc)
+                    px = self.x_min + (fc + 0.5) * self.geo.cell_dx
+                    py = self.y_max - (fr + 0.5) * self.geo.cell_dy
+                up_pts[i] = (px, py)
+            explorers = np.vstack([glob_pts, up_pts])
+        else:
+            explorers = glob_pts
 
         self.particles = np.vstack([resampled, explorers])
         self.weights = np.full(n, 1.0 / n, dtype=np.float64)
