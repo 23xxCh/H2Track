@@ -100,6 +100,32 @@ If any step fails, do not start the formal demo.
 
 ---
 
+## 3D Digital Twin Studio & Active Search (M1-M2)
+
+- **3D Obstacle-Aware Filament Engine (`h2track_gas_sim`)**: Pure-NumPy time-varying OU wind field, buoyant **H2** vs. dense floor-pooling **ETHANOL** (safe real-car indoor surrogate), and dual-height sensor models (`fast_ec` `ZE07-H2`, `slow_mox` `TGS2616`, `optical_fast`).
+- **Offline WebGL Studio (`/plume3d`)**: Interactive industrial tank skid, piping, racks, ceiling exhaust fans, geodesic Particle Filter cloud, posterior heatmap, `%LEL` explosion-proof perimeter LEDs, and live algorithm switching (`Entrotaxis` / `PF-MAP` / `Surge-Cast` + `Lag Comp`).
+- **Active Information-Theoretic Search (`h2track_tracking`)**: Geodesic `BeliefParticleFilter` (unknown source strength, flat adjacency-list Dijkstra `< 0.5 ms/query`), `SensorLagCompensator`, and `Entrotaxis` planner (`2.5-11.4 ms/step`, zero GPU/PyTorch dependency, RK3566-ready).
+
+---
+
+## Benchmark Results (M3 — 312 Trials)
+
+Full tables, raw CSV datasets (`m3_trials.csv`, `m3_summary.csv`), all 4 figures, and engineering analysis: **[`docs/benchmark/RESULTS.md`](./docs/benchmark/RESULTS.md)**.
+
+![Algorithm x Scene Comparison](./docs/benchmark/fig1_algorithm_comparison.png)
+
+| Highlight | Measured Result |
+|---|---|
+| **Open Lab (`open_lab`, n=48)** | `entrotaxis` **68.8%** success, **1.36 m** error, **23.8 s**, **7.4 m** path (**3.1x shorter** than `surge_cast`) |
+| **Industrial Warehouse (`warehouse`, n=48)** | `entrotaxis` **25.0%** vs `surge_cast` 6.2% / `pf_map` 0.0% (baselines trap behind racks) |
+| **Turbulent Wind (`Suite B`, n=24)** | `entrotaxis` **75.0%** (**24.8 s**, **5.6 m** path) vs `surge_cast` 62.5% (18.8 m) / `pf_map` 25.0% |
+| **Slow MOS Lag Comp (`TGS2616`, n=24)** | **66.7% -> 75.0%**, time **27.1 s -> 19.7 s (-27.3%)**, path **13.2 m -> 8.2 m (-37.9%)** |
+| **Geodesic Planning Latency** | Flat adjacency Dijkstra cut `baseline` query **58.79 ms -> 0.49 ms (120x)**; all suites **2.46-11.43 ms/step** |
+
+> Honest finding (`ETHANOL` C2 ablation): Fixed `hit_threshold=10 ppm` tuned for buoyant H2 saturates on dense floor-pooling ethanol (`60.2%` of room >10 ppm at `z=0.3 m`), so `high_only` (50.0%) beat `low_only`/`dual` (12.5%) — motivating gas-adaptive thresholding and per-channel likelihoods in M4.
+
+---
+
 ## Key ROS 2 Topics
 
 | Topic | Type | Description |

@@ -11,8 +11,8 @@ Eliminates the "inverse crime" found in naive gas trackers:
 
 from __future__ import annotations
 
+import heapq
 import math
-from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,6 +70,28 @@ class GeodesicGrid:
                     self.blocked[r, c] = True
 
         self._dist_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._blocked_flat: list[bool] = self.blocked.ravel().tolist()
+        orth = self.cell_step
+        diag = self.cell_step * 1.4142135623730951
+        cw = self.cw
+        self._adj: list[list[tuple[int, float]]] = [[] for _ in range(self.ch * cw)]
+        blocked_flat = self._blocked_flat
+        for r in range(self.ch):
+            base = r * cw
+            for c in range(cw):
+                u = base + c
+                if blocked_flat[u]:
+                    continue
+                adj_u = self._adj[u]
+                for dr, dc, step in (
+                    (-1, 0, orth), (1, 0, orth), (0, -1, orth), (0, 1, orth),
+                    (-1, -1, diag), (-1, 1, diag), (1, -1, diag), (1, 1, diag),
+                ):
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < self.ch and 0 <= nc < cw:
+                        v = nr * cw + nc
+                        if not blocked_flat[v]:
+                            adj_u.append((v, step))
 
     def world_to_cell(self, x: float, y: float) -> tuple[int, int]:
         c = int(np.clip(math.floor((x - self.x_min) / self.cell_dx), 0, self.cw - 1))
@@ -91,35 +113,32 @@ class GeodesicGrid:
         return best
 
     def distance_map_from(self, x: float, y: float) -> np.ndarray:
-        """Compute geodesic distance (m) from (x, y) to every cell using 8-connected BFS."""
+        """Compute geodesic distance (m) from (x, y) to every cell using 8-connected Dijkstra."""
         r0, c0 = self._nearest_free_cell(*self.world_to_cell(x, y))
         key = (r0, c0)
         if key in self._dist_cache:
             return self._dist_cache[key]
 
-        dist = np.full((self.ch, self.cw), 99.0, dtype=np.float32)
-        dist[r0, c0] = 0.0
-        q: deque[tuple[int, int]] = deque([(r0, c0)])
-        diag = self.cell_step * 1.4142
-        orth = self.cell_step
-        neighbors = (
-            (-1, 0, orth), (1, 0, orth), (0, -1, orth), (0, 1, orth),
-            (-1, -1, diag), (-1, 1, diag), (1, -1, diag), (1, 1, diag),
-        )
-        ch, cw = self.ch, self.cw
-        blocked = self.blocked
-        while q:
-            r, c = q.popleft()
-            d_cur = float(dist[r, c])
-            for dr, dc, step in neighbors:
-                nr, nc = r + dr, c + dc
-                if 0 <= nr < ch and 0 <= nc < cw and not blocked[nr, nc]:
-                    nd = d_cur + step
-                    if nd < float(dist[nr, nc]):
-                        dist[nr, nc] = nd
-                        q.append((nr, nc))
+        n_cells = self.ch * self.cw
+        flat_dist = [99.0] * n_cells
+        start = r0 * self.cw + c0
+        flat_dist[start] = 0.0
+        pq: list[tuple[float, int]] = [(0.0, start)]
+        adj = self._adj
+        heappop = heapq.heappop
+        heappush = heapq.heappush
+        while pq:
+            d_cur, u = heappop(pq)
+            if d_cur > flat_dist[u]:
+                continue
+            for v, step in adj[u]:
+                nd = d_cur + step
+                if nd < flat_dist[v]:
+                    flat_dist[v] = nd
+                    heappush(pq, (nd, v))
+        dist = np.asarray(flat_dist, dtype=np.float32).reshape(self.ch, self.cw)
 
-        if len(self._dist_cache) > 160:
+        if len(self._dist_cache) > 512:
             self._dist_cache.clear()
         self._dist_cache[key] = dist
         return dist
